@@ -155,7 +155,7 @@ struct OnboardingView: View {
                     shortcutRow("⌥ H  /  ⌥ L", "Focus the window to the left / right (wraps at the ends)")
                     shortcutRow("⌥ ⇧ H  /  ⌥ ⇧ L", "Move the focused window left / right (stops at the ends)")
                     shortcutRow("⌥ ⇧ =  /  ⌥ ⇧ -", "Widen / narrow the focused window; neighbours keep their sizes and shift around it")
-                    shortcutRow("Mouse drag", "Drag a managed window's edge to resize it; neighbours reflow around it")
+                    shortcutRow("Mouse drag", "Drag any managed window's edge (including at screen edges) to resize it; neighbours stay glued and reflow around it")
                     shortcutRow("Esc", "Cancel management mode, restore the previous window positions and return focus to the previously focused window")
                 }
                 .font(.callout)

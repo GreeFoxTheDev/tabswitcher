@@ -38,10 +38,13 @@ public struct DriverRequest {
     /// Missing entries default to half the usable display width. The height is
     /// always the usable display height.
     public let windowWidths: [CGFloat]?
-    /// When non-nil, a packed layout pins the active window's left edge here
-    /// instead of centering it. Used while resizing with the mouse so the
+    /// When non-nil, a packed layout pins the left edge of the window at
+    /// `anchoredWindowIndex` (the active window by default) here instead of
+    /// centering it. Used while resizing/dragging with the mouse so the
     /// window stays under the cursor.
     public let anchoredActiveX: CGFloat?
+    /// Window index whose left edge `anchoredActiveX` pins. Nil means active.
+    public let anchoredWindowIndex: Int?
     /// True for keyboard/mouse resize requests. When the animation is animated,
     /// the driver interpolates the resizing window's width alongside the
     /// neighbouring positions instead of snapping the size first.
@@ -59,6 +62,7 @@ public struct DriverRequest {
         packedActiveIndex: Int? = nil,
         windowWidths: [CGFloat]? = nil,
         anchoredActiveX: CGFloat? = nil,
+        anchoredWindowIndex: Int? = nil,
         animatesWindowResize: Bool = false
     ) {
         self.revision = revision
@@ -72,6 +76,7 @@ public struct DriverRequest {
         self.packedActiveIndex = packedActiveIndex
         self.windowWidths = windowWidths
         self.anchoredActiveX = anchoredActiveX
+        self.anchoredWindowIndex = anchoredWindowIndex
         self.animatesWindowResize = animatesWindowResize
     }
 }
@@ -309,6 +314,7 @@ public final class WindowDriver {
         let display: DisplayGeometry
         let activeIndex: Int
         let anchoredActiveX: CGFloat?
+        let anchoredWindowIndex: Int?
     }
 
     private func channel(for window: DriverWindow) -> WindowPositionChannel {
@@ -478,7 +484,8 @@ public final class WindowDriver {
                 display: request.geometry,
                 widths: plannedSizes.map(\.width),
                 activeIndex: activeIndex,
-                anchoredActiveX: request.anchoredActiveX
+                anchoredActiveX: request.anchoredActiveX,
+                anchoredWindowIndex: request.anchoredWindowIndex
             ).placements
         } else {
             placements = request.placements
@@ -530,7 +537,8 @@ public final class WindowDriver {
                     PackedAnimationContext(
                         display: request.geometry,
                         activeIndex: $0,
-                        anchoredActiveX: request.anchoredActiveX
+                        anchoredActiveX: request.anchoredActiveX,
+                        anchoredWindowIndex: request.anchoredWindowIndex
                     )
                 }
             let completed = animate(
@@ -625,9 +633,11 @@ public final class WindowDriver {
         let frameInterval: TimeInterval = 1.0 / rate
         let start = ProcessInfo.processInfo.systemUptime
         let duration = animation.duration
-        var nextFrameTime = start + frameInterval
+        var nextFrameTime = start
         var lastPoints: [WindowID: CGPoint] = [:]
         var lastSizes: [WindowID: CGSize] = [:]
+        var channelsToSync: [WindowPositionChannel] = []
+        channelsToSync.reserveCapacity(plans.count)
         let movingPlans = plans.filter {
             !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin) || $0.animatesSize
         }
@@ -635,6 +645,24 @@ public final class WindowDriver {
         let resizesWindows = plans.contains { $0.animatesSize }
 
         while true {
+            if hasPendingJob() { return false }
+
+            // Lockstep glue: do not emit the next frame until every window has
+            // applied the previous one. Fast apps can no longer race ahead of
+            // slower ones and open temporary gaps. The wait is bounded so one
+            // unresponsive app falls through to the final settle instead of
+            // freezing the whole animation.
+            if !channelsToSync.isEmpty {
+                guard waitForChannels(channelsToSync, timeout: 0.12) else { break }
+                channelsToSync.removeAll(keepingCapacity: true)
+            }
+            if hasPendingJob() { return false }
+            if ProcessInfo.processInfo.systemUptime - start >= duration { break }
+
+            let beforeSleep = ProcessInfo.processInfo.systemUptime
+            if nextFrameTime > beforeSleep {
+                Thread.sleep(forTimeInterval: nextFrameTime - beforeSleep)
+            }
             if hasPendingJob() { return false }
 
             let elapsed = ProcessInfo.processInfo.systemUptime - start
@@ -665,7 +693,8 @@ public final class WindowDriver {
                     display: context.display,
                     widths: frameSizes.map(\.width),
                     activeIndex: context.activeIndex,
-                    anchoredActiveX: context.anchoredActiveX
+                    anchoredActiveX: context.anchoredActiveX,
+                    anchoredWindowIndex: context.anchoredWindowIndex
                 )
                 for (index, _) in plans.enumerated() {
                     let size = frameSizes[index]
@@ -710,6 +739,7 @@ public final class WindowDriver {
                     // the display, then resize; the channel writes both on its
                     // own queue without blocking the frame clock.
                     plan.channel.submit(origin: point, size: size)
+                    channelsToSync.append(plan.channel)
                     lastPoints[plan.window.id] = point
                     lastSizes[plan.window.id] = size
                     currentOrigins[plan.window.id] = point
@@ -721,6 +751,7 @@ public final class WindowDriver {
                         continue
                     }
                     plan.channel.submit(point)
+                    channelsToSync.append(plan.channel)
                     lastPoints[plan.window.id] = point
                     currentOrigins[plan.window.id] = point
                 }
@@ -728,16 +759,12 @@ public final class WindowDriver {
 
             if hasPendingJob() { return false }
 
-            let now = ProcessInfo.processInfo.systemUptime
-            if nextFrameTime > now {
-                Thread.sleep(forTimeInterval: nextFrameTime - now)
-            }
             nextFrameTime += frameInterval
-            let afterSleep = ProcessInfo.processInfo.systemUptime
-            if nextFrameTime < afterSleep {
+            let after = ProcessInfo.processInfo.systemUptime
+            if nextFrameTime < after {
                 // We fell behind by at least a frame; do not try to catch up in
                 // a burst, just schedule the next frame from now.
-                nextFrameTime = afterSleep + frameInterval
+                nextFrameTime = after + frameInterval
             }
         }
 
@@ -794,7 +821,8 @@ public final class WindowDriver {
                 display: context.display,
                 widths: finalSizes.map(\.width),
                 activeIndex: context.activeIndex,
-                anchoredActiveX: context.anchoredActiveX
+                anchoredActiveX: context.anchoredActiveX,
+                anchoredWindowIndex: context.anchoredWindowIndex
             )
             var correctionPlans: [LayoutPlan] = []
             for (index, plan) in plans.enumerated() {
@@ -846,6 +874,27 @@ public final class WindowDriver {
             }
         }
 
+        return !hasPendingJob()
+    }
+
+    /// Waits for every channel in `channels` to finish its latest write before
+    /// `timeout`. Returns false as soon as one does not settle in time; returns
+    /// early with true if a newer job arrives so the animation can yield
+    /// promptly to the latest request.
+    private func waitForChannels(
+        _ channels: [WindowPositionChannel],
+        timeout: TimeInterval
+    ) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        for channel in channels {
+            while true {
+                if hasPendingJob() { return true }
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                if remaining <= 0 { return false }
+                let slice = min(remaining, 0.01)
+                if channel.waitUntilIdle(timeout: slice).idle { break }
+            }
+        }
         return !hasPendingJob()
     }
 

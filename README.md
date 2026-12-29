@@ -140,11 +140,18 @@ Notes:
   strip flush throughout; if an app clamps mid-way the strip re-seats once at the
   final width.
 - **Resizing with the mouse:** while managing, drag any managed window's edge as
-  usual. A 30 Hz probe of the active window (plus the 300 ms full scan for other
-  windows) adopts the new width instead of snapping it back, keeps the active
-  window's left edge under the cursor, and reflows its neighbours with the same
-  animation. The active window stays where you dragged it until the next focus,
+  usual, including windows touching a screen edge or partially visible at the
+  strip ends. A display-rate probe (up to 120 Hz) reads the active window plus
+  any window whose vertical edge is under the cursor; the new width is adopted
+  immediately, that window's left edge stays under the cursor, and all
+  neighbours snap flush around it with no lagging animation, so the strip stays
+  **glued** during the drag. Dragging the active window's body horizontally also
+  brings the whole strip with it. The dragged layout stays until the next focus,
   move or keyboard resize recenters the strip.
+- **Lockstep glue:** during animated slides, every display frame waits for all
+  windows to apply that frame before the next frame is emitted. Fast apps can no
+  longer run ahead of slower ones and open temporary gaps; if an app stalls, the
+  animation falls through to the exact final settle instead of freezing.
 - No tint, dim, border, highlight card or overlay is drawn over the real windows.
   Only the active window's native appearance shows which window is focused.
 - Windows **slide** to their new positions with ease-in-out curves: 240 ms
@@ -154,10 +161,9 @@ Notes:
   position updates. Frames are paced to the display's **maximum refresh rate**
   (60 Hz, 120 Hz on ProMotion, 144 Hz or higher on fast external displays, with
   no artificial cap) and positions are sent with sub-pixel precision.
-  Each window has its own non-blocking, latest-wins position channel: the
-  animation clock never waits for an app's Accessibility response, slow apps
-  coalesce to the newest point instead of building a laggy backlog, and fast
-  windows keep smooth frames. The last frame is written and awaited explicitly
+  Each window has its own non-blocking, latest-wins position channel, and each
+  frame is barrier-synchronized across all moving windows before the next frame
+  is emitted so they stay glued; the last frame is written and awaited explicitly
   so every window settles exactly in its slot. A newer layout interrupts an
   in-flight slide and continues from the window's current on-screen position.
   `Esc` restore and quit restore are always immediate. Animations can be turned
@@ -377,9 +383,10 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
   position writes, in which case that
   window's motion is coalesced and may look less smooth than windows that accept
   every frame (the slide still finishes on time because progress is wall-clock
-  based). Because apps apply Accessibility moves independently, a slow app can
-  lag slightly behind others for a moment during a slide; the final frame is
-  awaited to remove leftover gaps. Resizing writes both position and size each
+  based). Frames are barrier-synchronized across windows to minimize separation;
+  because apps apply Accessibility writes independently a sub-frame offset is
+  still possible in the WindowServer, and an app that stalls beyond the barrier
+  timeout skips ahead to the exact final settle. Resizing writes both position and size each
   frame for the changing window, so some apps may animate it less smoothly than
   the neighbour slides; if an app clamps the requested size the strip re-seats to
   the accepted width at the end. An app that refuses position changes simply
@@ -397,9 +404,10 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
 
 - `swift build` completes without errors or warnings for all targets.
-- `swift test`: **47 unit tests, 0 failures** covering strip layout geometry
+- `swift test`: **48 unit tests, 0 failures** covering strip layout geometry
   (packed variable-width layout with flush neighbours, resize shifting neighbours
-  outward without shrinking them, anchored mouse-resize layouts, endpoint
+  outward without shrinking them, anchored mouse-resize layouts including
+  non-active edge windows, endpoint
   clamping, non-zero screen origin, oversized windows, parking),
   strip ordering (wrap, bounded reorder, insertion, removal neighbor rules, empty
   state), AX↔CG matching (exact/approximate matches, size disagreement,

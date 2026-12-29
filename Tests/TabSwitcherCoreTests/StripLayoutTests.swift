@@ -233,6 +233,21 @@ final class StripLayoutTests: XCTestCase {
         XCTAssertEqual(packed.placements[2], .visible(slotX: 860))
     }
 
+    func testAnchoredPackedLayoutCanAnchorNonActiveEdgeWindow() {
+        // Resizing the left-most window while the middle one stays active must
+        // keep the left window's left edge under the cursor and stay flush.
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [500, 500, 500],
+            activeIndex: 1,
+            anchoredActiveX: 80,
+            anchoredWindowIndex: 0
+        )
+        XCTAssertEqual(packed.placements[0], .visible(slotX: 80))
+        XCTAssertEqual(packed.placements[1], .visible(slotX: 580))
+        XCTAssertEqual(packed.placements[2], .visible(slotX: 1080))
+    }
+
     func testAnchoredPackedLayoutAtRightEdgeStaysOnScreen() {
         let packed = StripLayoutEngine.makePackedLayout(
             display: display,

@@ -95,6 +95,9 @@ final class ModeController {
 
     private let scanner = WindowScanner()
     private let scannerQueue = DispatchQueue(label: "com.tabswitcher.window-scanner", qos: .userInitiated)
+    /// Separate high-priority queue for the live mouse interaction probe so a
+    /// slow full scan can never delay neighbour updates during a drag.
+    private let interactionQueue = DispatchQueue(label: "com.tabswitcher.window-interaction", qos: .userInteractive)
     private let driver = WindowDriver()
 
     private var scanTimer: Timer?
@@ -102,8 +105,9 @@ final class ModeController {
     private var activeScanToken: UUID?
     private var resizeMonitorTimer: Timer?
     private var resizeCheckInFlight = false
-    /// Ignore observed size changes (our own animated resize/normalization
-    /// frames) until this time. Mouse drags are adopted only after it passes.
+    /// Ignore observed frame changes (our own animated layouts/normalization)
+    /// until this time. Mouse drags and edge resizes are adopted only after
+    /// it passes.
     private var ignoreObservedResizeUntil = Date.distantPast
     private var ignoreObservedFocusUntil = Date.distantPast
     /// Number of consecutive scans in which a window was not observed. A
@@ -453,12 +457,16 @@ final class ModeController {
         stopResizeMonitor()
     }
 
-    /// Fast polling of just the active window's frame lets mouse-drag resizing
-    /// reflow neighbours promptly between the 300 ms full scans.
+    /// Fast polling of the active window (and any window whose vertical edge
+    /// is under the cursor) lets mouse-drag resizing and moving reflow
+    /// neighbours promptly between the 300 ms full scans. Neighbours are moved
+    /// instantly with each poll so they stay glued instead of sliding behind.
     private func startResizeMonitor() {
         stopResizeMonitor()
-        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            self?.pollActiveWindowSize()
+        let displayRate = Double(sessionScreen?.maximumFramesPerSecond ?? 60)
+        let rate = min(max(displayRate, 60), 120)
+        let timer = Timer(timeInterval: 1.0 / rate, repeats: true) { [weak self] _ in
+            self?.pollWindowInteraction()
         }
         RunLoop.main.add(timer, forMode: .common)
         resizeMonitorTimer = timer
@@ -470,43 +478,134 @@ final class ModeController {
         resizeCheckInFlight = false
     }
 
-    private func pollActiveWindowSize() {
+    private func pollWindowInteraction() {
         guard isActive, !isEntering, !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
-              let activeID = order.activeID,
-              let active = windows.first(where: { $0.id == activeID }),
-              let geometry else { return }
+              geometry != nil else { return }
+        let activeID = order.activeID
+        let cursor = cursorInAXCoordinates()
+        let edgeHotZone: CGFloat = 10
+
+        // The active window is always probed (body drag / edge resize).
+        // Non-active windows are probed only when the cursor is on their
+        // vertical edge, keeping the fast path cheap while still making
+        // partially visible/edge windows resizable with the mouse.
+        var candidates: [(id: WindowID, element: AXUIElement)] = []
+        candidates.reserveCapacity(2)
+        for window in windows {
+            var include = window.id == activeID
+            if !include, let cursor, window.frame.width > 0, window.frame.height > 0 {
+                let nearEdge = abs(cursor.x - window.frame.minX) <= edgeHotZone
+                    || abs(cursor.x - window.frame.maxX) <= edgeHotZone
+                let withinHeight = cursor.y >= window.frame.minY - 8
+                    && cursor.y <= window.frame.maxY + 8
+                if nearEdge && withinHeight {
+                    include = true
+                }
+            }
+            if include {
+                candidates.append((window.id, window.axElement))
+            }
+        }
+        guard !candidates.isEmpty else { return }
+
         resizeCheckInFlight = true
         let session = sessionID
-        let element = active.axElement
-        let usable = geometry.usableFrame
-        scannerQueue.async { [weak self] in
-            let frame = WindowGeometryProbe.frame(of: element)
+        interactionQueue.async { [weak self] in
+            let observed = candidates.map { candidate in
+                (candidate.id, WindowGeometryProbe.frame(of: candidate.element))
+            }
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.resizeCheckInFlight = false
-                guard self.isActive, self.sessionID == session,
-                      self.order.activeID == activeID,
-                      Date() >= self.ignoreObservedResizeUntil,
-                      let frame else { return }
-                let observedWidth = min(max(frame.width, 80), usable.width)
-                let known = self.windowWidths[activeID] ?? (usable.width / 2)
-                guard abs(observedWidth - known) > 1.5 else { return }
-                self.windowWidths[activeID] = observedWidth
-                if let index = self.windows.firstIndex(where: { $0.id == activeID }) {
-                    self.windows[index].frame = frame
-                }
-                // Pin the active window's left edge where the user dragged it
-                // so the layout never yanks the resize handle under the cursor.
-                self.submitLayout(
-                    focus: false,
-                    animation: .resize,
-                    usesResizeAnimation: true,
-                    guardResize: false,
-                    anchoredActiveX: frame.minX
+                self?.processObservedInteraction(observed, session: session)
+            }
+        }
+    }
+
+    private func processObservedInteraction(
+        _ observed: [(id: WindowID, frame: CGRect?)],
+        session: UUID
+    ) {
+        resizeCheckInFlight = false
+        guard isActive, self.sessionID == session,
+              Date() >= ignoreObservedResizeUntil,
+              let geometry else { return }
+        let usable = geometry.usableFrame
+        let cursor = cursorInAXCoordinates()
+
+        struct Adoption {
+            let id: WindowID
+            let index: Int
+            let frame: CGRect
+            let width: CGFloat
+            let widthChanged: Bool
+        }
+
+        var adoption: Adoption?
+        for item in observed {
+            guard let frame = item.frame,
+                  let index = order.ids.firstIndex(of: item.id),
+                  let window = windows.first(where: { $0.id == item.id }) else { continue }
+            let observedWidth = min(max(frame.width, 80), usable.width)
+            let knownWidth = windowWidths[item.id] ?? (usable.width / 2)
+            let widthChanged = abs(observedWidth - knownWidth) > 1.5
+            let originChanged = abs(frame.minX - window.frame.minX) > 1.5
+            let isActive = item.id == order.activeID
+
+            if widthChanged {
+                adoption = Adoption(
+                    id: item.id,
+                    index: index,
+                    frame: frame,
+                    width: observedWidth,
+                    widthChanged: true
+                )
+            } else if adoption == nil, isActive, originChanged,
+                      let cursor,
+                      cursor.x >= frame.minX + 12,
+                      cursor.x <= frame.maxX - 12,
+                      cursor.y >= frame.minY - 4,
+                      cursor.y <= frame.maxY + 4 {
+                // Dragging the active window body horizontally glues the
+                // whole strip to it; edge drags are handled by widthChanged.
+                adoption = Adoption(
+                    id: item.id,
+                    index: index,
+                    frame: frame,
+                    width: observedWidth,
+                    widthChanged: false
                 )
             }
         }
+
+        guard let adoption else { return }
+        if adoption.widthChanged {
+            windowWidths[adoption.id] = adoption.width
+        }
+        if let index = windows.firstIndex(where: { $0.id == adoption.id }) {
+            windows[index].frame = adoption.frame
+        }
+        // Pin the dragged/resized window's left edge exactly where the user
+        // put it, and snap neighbours to the packed result immediately. No
+        // slide animation runs here: any delay would visibly open a gap while
+        // the user is still dragging.
+        submitLayout(
+            focus: false,
+            animation: .instant,
+            usesResizeAnimation: false,
+            guardResize: false,
+            anchoredActiveX: adoption.frame.minX,
+            anchoredWindowIndex: adoption.index,
+            notify: false
+        )
+    }
+
+    /// Pointer location converted from AppKit bottom-left screen coordinates
+    /// to the AX/CG top-left global coordinates used by window frames.
+    private func cursorInAXCoordinates() -> CGPoint? {
+        guard let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero })
+            ?? NSScreen.screens.first else { return nil }
+        let mouse = NSEvent.mouseLocation
+        return CGPoint(x: mouse.x, y: primary.frame.maxY - mouse.y)
     }
 
     private func scheduleScan() {
@@ -550,7 +649,8 @@ final class ModeController {
         // The active window is handled by the 30 Hz frame poll instead: a full
         // scan can straddle a fast mouse drag and report an older width.
         var resizeAdopted = false
-        let anchoredResizeX: CGFloat? = nil
+        var anchoredResizeX: CGFloat?
+        var anchoredResizeIndex: Int?
         if Date() >= ignoreObservedResizeUntil, let usable = geometry?.usableFrame {
             for info in result.windows where info.id != order.activeID {
                 guard let known = windowWidths[info.id], known > 0 else { continue }
@@ -558,6 +658,10 @@ final class ModeController {
                 if abs(observedWidth - known) > 2.0 {
                     windowWidths[info.id] = observedWidth
                     resizeAdopted = true
+                    if anchoredResizeX == nil {
+                        anchoredResizeX = info.frame.minX
+                        anchoredResizeIndex = order.ids.firstIndex(of: info.id)
+                    }
                 }
             }
         }
@@ -675,14 +779,24 @@ final class ModeController {
         if structureChanged || resizeAdopted {
             if structureChanged {
                 lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
+                submitLayout(
+                    focus: shouldFocus,
+                    animation: .update,
+                    guardResize: true
+                )
+            } else if resizeAdopted {
+                // Fallback for an edge resize the fast probe missed: keep the
+                // resized window anchored and glue neighbours instantly.
+                submitLayout(
+                    focus: false,
+                    animation: .instant,
+                    usesResizeAnimation: false,
+                    guardResize: false,
+                    anchoredActiveX: anchoredResizeX,
+                    anchoredWindowIndex: anchoredResizeIndex,
+                    notify: false
+                )
             }
-            submitLayout(
-                focus: structureChanged ? shouldFocus : false,
-                animation: resizeAdopted ? .resize : .update,
-                usesResizeAnimation: resizeAdopted,
-                guardResize: !resizeAdopted,
-                anchoredActiveX: anchoredResizeX
-            )
         } else {
             // Metadata (titles, frames) may have changed even when order did not.
             onStateChanged?()
@@ -700,25 +814,34 @@ final class ModeController {
         focus: Bool,
         animation: AnimationCurve,
         usesResizeAnimation: Bool = false,
-        guardResize: Bool = false,
-        anchoredActiveX: CGFloat? = nil
+        guardResize: Bool = true,
+        anchoredActiveX: CGFloat? = nil,
+        anchoredWindowIndex: Int? = nil,
+        notify: Bool = true
     ) {
         let resolved = usesResizeAnimation
             ? resolvedResizeAnimation(animation)
             : resolvedAnimation(animation)
         if guardResize {
-            ignoreObservedResizeUntil = Date().addingTimeInterval(resolved.duration + 0.5)
+            // Ignore our own animated/instant layout frames while they settle
+            // so they are never mistaken for a mouse drag or edge resize.
+            let margin: TimeInterval = resolved.isAnimated ? 0.35 : 0.20
+            let until = Date().addingTimeInterval(resolved.duration + margin)
+            ignoreObservedResizeUntil = max(ignoreObservedResizeUntil, until)
         }
         guard let request = makeLayoutRequest(
             focus: focus,
             animation: resolved,
             anchoredActiveX: anchoredActiveX,
+            anchoredWindowIndex: anchoredWindowIndex,
             animatesWindowResize: usesResizeAnimation
         ) else {
             return
         }
         driver.submitLayout(request)
-        onStateChanged?()
+        if notify {
+            onStateChanged?()
+        }
     }
 
     /// Returns the requested curve unless animations are disabled or the user
@@ -742,6 +865,7 @@ final class ModeController {
         focus: Bool,
         animation: AnimationCurve,
         anchoredActiveX: CGFloat?,
+        anchoredWindowIndex: Int?,
         animatesWindowResize: Bool
     ) -> DriverRequest? {
         guard let geometry, let activeID = order.activeID,
@@ -785,6 +909,7 @@ final class ModeController {
             packedActiveIndex: activeIndex,
             windowWidths: widths,
             anchoredActiveX: anchoredActiveX,
+            anchoredWindowIndex: anchoredWindowIndex,
             animatesWindowResize: animatesWindowResize
         )
     }

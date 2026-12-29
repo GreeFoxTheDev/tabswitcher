@@ -102,15 +102,18 @@ public enum StripLayoutEngine {
     /// Visible placements carry the exact left edge of the window (not a
     /// uniform slot); call `targetFrame(for:actualSize:display:slotWidth:)`
     /// with `slotWidth == actualSize.width` so the frame starts exactly there.
-    /// - Parameter anchoredActiveX: When non-nil, the active window's left
-    ///   edge is pinned to this global x coordinate instead of being centered.
-    ///   Mouse resizing uses this so the window stays under the cursor while
-    ///   neighbours reflow around it.
+    /// - Parameter anchoredActiveX: When non-nil, the left edge of the window
+    ///   at `anchoredWindowIndex` (the active window by default) is pinned to
+    ///   this global x coordinate instead of centering the active window. Mouse
+    ///   resizing uses this so the resized window stays under the cursor while
+    ///   neighbours reflow around it; setting `anchoredWindowIndex` lets any
+    ///   managed window, including one on a screen edge, be the anchor.
     public static func makePackedLayout(
         display: DisplayGeometry,
         widths: [CGFloat],
         activeIndex: Int,
-        anchoredActiveX: CGFloat? = nil
+        anchoredActiveX: CGFloat? = nil,
+        anchoredWindowIndex: Int? = nil
     ) -> PackedStripLayout {
         let usable = display.usableFrame
         let sanitized = widths.map { max(0, $0) }
@@ -128,8 +131,9 @@ public enum StripLayoutEngine {
         var offset: CGFloat
 
         if let anchoredActiveX {
-            let activeX = anchoredActiveX
-            let stripStartX = activeX - activeStart
+            let anchorIndex = min(max(anchoredWindowIndex ?? index, 0), count - 1)
+            let anchorStart = sanitized[0..<anchorIndex].reduce(0, +)
+            let stripStartX = anchoredActiveX - anchorStart
             offset = usable.minX - stripStartX
             var cursor: CGFloat = 0
             for width in sanitized {
