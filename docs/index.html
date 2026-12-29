@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TabSwitcher — A native macOS window carousel</title>
+  <meta name="description" content="TabSwitcher turns the windows on your Mac into a keyboard-driven, edge-to-edge carousel. Native, open source, and built on public macOS APIs.">
+  <meta name="theme-color" content="#0d0b18">
+  <meta property="og:title" content="TabSwitcher — Your windows, finally in a row.">
+  <meta property="og:description" content="A native macOS menu-bar utility that tiles your windows into a smooth, keyboard-driven horizontal carousel.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/app-icon.png">
+  <link rel="icon" type="image/png" href="assets/favicon.png">
+  <link rel="apple-touch-icon" href="assets/app-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <nav class="nav container" aria-label="Main navigation">
+      <a class="brand" href="#top" aria-label="TabSwitcher home">
+        <img src="assets/app-icon.png" width="34" height="34" alt="">
+        <span>TabSwitcher</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#setup">Setup</a>
+        <a class="nav-github" href="https://github.com/GreeFoxTheDev/tabswitcher" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1.1 1.9 2.9 1.3 3.6 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero container" id="top">
+      <div class="hero-copy reveal">
+        <p class="eyebrow"><span class="dot"></span> Native macOS · Open source</p>
+        <h1>Your windows,<br><span class="grad">finally in a row.</span></h1>
+        <p class="lede">
+          TabSwitcher is a menu-bar utility that turns the windows on your Mac into a
+          keyboard-driven horizontal carousel. Windows stay packed edge-to-edge, follow
+          you with buttery GPU slides, and return home when you leave.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/GreeFoxTheDev/tabswitcher/releases" target="_blank" rel="noopener">
+            Download for macOS
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 3v11.2l3.6-3.6L17 12l-5 5-5-5 1.4-1.4 3.6 3.6V3h0zM5 19h14v2H5z"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="#setup">Build from source</a>
+        </div>
+        <ul class="meta-list" aria-label="App details">
+          <li>macOS 14+</li>
+          <li>Accessibility permission</li>
+          <li>No private APIs</li>
+        </ul>
+      </div>
+
+      <div class="hero-demo reveal" aria-label="Interactive TabSwitcher preview">
+        <div class="desktop-frame" id="demo" tabindex="0" aria-label="Interactive window carousel demo. Use left and right arrows to switch windows.">
+          <div class="mock-menubar">
+            <div class="mock-menu-left">
+              <span class="menu-apple"></span>
+              <strong>TabSwitcher</strong>
+              <span>File</span>
+              <span>Edit</span>
+              <span>Window</span>
+            </div>
+            <div class="mock-menu-right">
+              <span class="menu-pill">⌥Z</span>
+              <span>Mon 9:41</span>
+            </div>
+          </div>
+
+          <div class="strip-viewport">
+            <div class="strip" id="strip">
+              <article class="window-card" data-app="Mail" data-tone="blue">
+                <div class="window-titlebar">
+                  <span class="traffic"><i></i><i></i><i></i></span>
+                  <span class="window-title">Inbox — Mail</span>
+                </div>
+                <div class="window-body">
+                  <div class="mock-sidebar">
+                    <span class="active"></span><span></span><span></span><span></span>
+                  </div>
+                  <div class="mock-content">
+                    <div class="mock-heading">Inbox</div>
+                    <div class="mock-row"><b>Maya Chen</b><span>Design review notes</span></div>
+                    <div class="mock-row"><b>GitHub</b><span>Pull request merged</span></div>
+                    <div class="mock-row"><b>Calendar</b><span>Standup in 10 minutes</span></div>
+                    <div class="mock-row"><b>Linear</b><span>Issue assigned to you</span></div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="window-card" data-app="Notes" data-tone="amber">
+                <div class="window-titlebar">
+                  <span class="traffic"><i></i><i></i><i></i></span>
+                  <span class="window-title">Launch notes — Notes</span>
+                </div>
+                <div class="window-body">
+                  <div class="mock-content padded">
+                    <div class="mock-heading">Launch notes</div>
+                    <div class="line long"></div>
+                    <div class="line"></div>
+                    <div class="line medium"></div>
+                    <div class="line short"></div>
+                    <div class="note-chip">Ship something native ✦</div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="window-card" data-app="Browser" data-tone="violet">
+                <div class="window-titlebar">
+                  <span class="traffic"><i></i><i></i><i></i></span>
+                  <span class="window-title">TabSwitcher — Browser</span>
+                </div>
+                <div class="window-body">
+                  <div class="browser-bar"><span></span><span></span><span></span></div>
+                  <div class="mock-content padded">
+                    <div class="mock-heading">A calmer desktop</div>
+                    <div class="line long"></div>
+                    <div class="line long"></div>
+                    <div class="line medium"></div>
+                    <div class="grid-blocks">
+                      <span></span><span></span><span></span><span></span>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="window-card" data-app="Terminal" data-tone="green">
+                <div class="window-titlebar dark">
+                  <span class="traffic"><i></i><i></i><i></i></span>
+                  <span class="window-title">tabswitcher — zsh</span>
+                </div>
+                <div class="window-body terminal">
+                  <div><span class="prompt">$</span> ./Scripts/build-app.sh release</div>
+                  <div class="dim">Build complete!</div>
+                  <div><span class="prompt">$</span> open build/TabSwitcher.app</div>
+                  <div class="cursor"></div>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <div class="mock-hud" aria-hidden="true">
+            <span class="hud-dot"></span>
+            <span class="hud-dot"></span>
+            <span class="hud-dot active"></span>
+            <span class="hud-dot"></span>
+          </div>
+        </div>
+
+        <div class="demo-controls">
+          <button class="round-btn" id="demo-prev" type="button" aria-label="Previous window">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M15.5 5.5 9 12l6.5 6.5 1.4-1.4L11.8 12l5.1-5.1z"/></svg>
+          </button>
+          <span class="demo-status" id="demo-status">Active: Notes</span>
+          <button class="round-btn" id="demo-next" type="button" aria-label="Next window">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8.5 5.5 15 12l-6.5 6.5-1.4-1.4L12.2 12 7.1 6.9z"/></svg>
+          </button>
+          <span class="demo-hint"><kbd>⌥</kbd><kbd>H</kbd> / <kbd>⌥</kbd><kbd>L</kbd> or arrow keys</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container" id="features">
+      <div class="section-head reveal">
+        <p class="eyebrow"><span class="dot"></span> Built for the keyboard</p>
+        <h2>Everything a window switcher should be.</h2>
+        <p>Fast enough to feel native, careful enough to always put your desktop back.</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card reveal">
+          <span class="feature-icon violet">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 2v10h16V7H4Zm5 2h6v1.5H9V9Zm0 3h6v1.5H9V12Z"/></svg>
+          </span>
+          <h3>One shortcut, zero clutter</h3>
+          <p>Press <kbd>⌥</kbd><kbd>Z</kbd> to pack your windows into a horizontal strip. The active window centers itself; neighbours peek in from the edges. Press again to send every window home.</p>
+        </article>
+
+        <article class="feature-card reveal">
+          <span class="feature-icon blue">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M3 5h8v6H3V5Zm10 0h8v6h-8V5ZM3 13h8v6H3v-6Zm10 0h8v6h-8v-6Z"/></svg>
+          </span>
+          <h3>Flush, glued layout</h3>
+          <p>Windows tile edge-to-edge using the size each app actually accepts, snapped to the backing-pixel grid. No gaps, no 1 px seams, no drifting across displays or insets.</p>
+        </article>
+
+        <article class="feature-card reveal">
+          <span class="feature-icon purple">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M13 3 4 14h6l-1 7 9-11h-6l1-7Z"/></svg>
+          </span>
+          <h3>GPU-smooth slides</h3>
+          <p>Switching HUD tabs, using <kbd>⌥</kbd><kbd>L</kbd>, Cmd+Tab or clicking all use cached snapshots on a borderless, display-linked overlay, then commit real frames once on settle with a configurable 100–300 ms crossfade.</p>
+        </article>
+
+        <article class="feature-card reveal">
+          <span class="feature-icon green">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M4 4h16v16H4V4Zm2 2v12h12V6H6Zm2 2h3v8H8V8Zm5 0h3v8h-3V8Z"/></svg>
+          </span>
+          <h3>Resize any edge</h3>
+          <p>Drag a window edge—including windows touching a screen edge or peeking in at the strip ends. Neighbours follow in lockstep; keyboard resize and app size limits are handled cleanly.</p>
+        </article>
+
+        <article class="feature-card reveal">
+          <span class="feature-icon amber">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9h-2a7 7 0 1 1-2.05-4.95L14 10h7V3l-2.6 2.6A9 9 0 0 0 12 3Z"/></svg>
+          </span>
+          <h3>Space-aware</h3>
+          <p>Fullscreen apps and other Spaces are treated as separate desktops. The session pauses instead of dropping your state; dormant windows rejoin when they return, and Cmd+Q/Cmd+W closures are cleaned up immediately.</p>
+        </article>
+
+        <article class="feature-card reveal">
+          <span class="feature-icon pink">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 2 3 6v6c0 5.25 3.84 9.74 9 10 5.16-.26 9-4.75 9-10V6l-9-4Zm0 2.2 7 3.1V12c0 4.1-2.9 7.7-7 8-4.1-.3-7-3.9-7-8V7.3l7-3.1Z"/></svg>
+          </span>
+          <h3>Public APIs only</h3>
+          <p>Accessibility and Core Graphics move the real windows; ScreenCaptureKit is optional for the snapshot overlay. No private WindowServer tricks, no SIP changes, no kernel extensions.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section container split" id="shortcuts">
+      <div class="section-head reveal">
+        <p class="eyebrow"><span class="dot"></span> Muscle memory</p>
+        <h2>A tiny set of shortcuts.</h2>
+        <p>Follows the printed letters on your keyboard layout, so Dvorak and Colemak feel at home too.</p>
+      </div>
+
+      <div class="shortcut-panel reveal">
+        <div class="shortcut-row">
+          <div class="keys"><kbd>⌥</kbd><kbd>Z</kbd></div>
+          <div><strong>Toggle management mode</strong><span>Pack the windows; press again to restore every window home.</span></div>
+        </div>
+        <div class="shortcut-row">
+          <div class="keys"><kbd>⌥</kbd><kbd>H</kbd><span class="key-or">/</span><kbd>⌥</kbd><kbd>L</kbd></div>
+          <div><strong>Focus left / right</strong><span>Moves the active window to center, wrapping at the ends.</span></div>
+        </div>
+        <div class="shortcut-row">
+          <div class="keys"><kbd>⌥</kbd><kbd>⇧</kbd><kbd>H</kbd><span class="key-or">/</span><kbd>⌥</kbd><kbd>⇧</kbd><kbd>L</kbd></div>
+          <div><strong>Reorder left / right</strong><span>Swaps the active window with its neighbour; stops at the ends.</span></div>
+        </div>
+        <div class="shortcut-row">
+          <div class="keys"><kbd>⌥</kbd><kbd>⇧</kbd><kbd>=</kbd><span class="key-or">/</span><kbd>⌥</kbd><kbd>⇧</kbd><kbd>-</kbd></div>
+          <div><strong>Grow / shrink</strong><span>Only the active window resizes; neighbours stay flush.</span></div>
+        </div>
+        <div class="shortcut-row">
+          <div class="keys"><kbd>Mouse</kbd></div>
+          <div><strong>Drag any edge</strong><span>Resize any managed window; neighbours follow immediately.</span></div>
+        </div>
+        <div class="shortcut-row muted-row">
+          <div class="keys"><kbd>Esc</kbd></div>
+          <div><strong>Cancel (optional)</strong><span>Off by default so Esc always reaches your app. Enable it in settings to restore and exit.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section container" id="setup">
+      <div class="section-head reveal">
+        <p class="eyebrow"><span class="dot"></span> Up and running</p>
+        <h2>Three steps to a tidier desktop.</h2>
+        <p>No App Store, no sandbox, no installer. Build it locally or grab a release.</p>
+      </div>
+
+      <div class="setup-grid">
+        <article class="setup-card reveal">
+          <span class="step-number">01</span>
+          <h3>Build &amp; launch</h3>
+          <p>Requires macOS 14+ and Xcode or the Swift 5.9+ command line tools.</p>
+          <div class="code-block">
+            <pre><code>git clone https://github.com/GreeFoxTheDev/tabswitcher.git
+cd tabswitcher
+./Scripts/build-app.sh release
+open build/TabSwitcher.app</code></pre>
+            <button class="copy-btn" type="button" data-copy="git clone https://github.com/GreeFoxTheDev/tabswitcher.git
+cd tabswitcher
+./Scripts/build-app.sh release
+open build/TabSwitcher.app" aria-label="Copy build commands">Copy</button>
+          </div>
+        </article>
+
+        <article class="setup-card reveal">
+          <span class="step-number">02</span>
+          <h3>Grant permissions</h3>
+          <p><strong>Accessibility</strong> is required to read and move windows. <strong>Screen Recording</strong> is optional and enables the GPU snapshot overlay; without it, switching is instant.</p>
+          <ul class="check-list">
+            <li>System Settings → Privacy &amp; Security → Accessibility</li>
+            <li>Optional: Screen Recording for smooth snapshot slides</li>
+            <li>Use a stable signing identity to keep permissions across rebuilds</li>
+          </ul>
+        </article>
+
+        <article class="setup-card reveal">
+          <span class="step-number">03</span>
+          <h3>Make it yours</h3>
+          <p>Open the options window from the menu-bar icon: animate transitions and resizing, tune the 100–300 ms crossfade, enable the icon-only HUD and Dock behavior, and optionally let Esc cancel management mode.</p>
+          <div class="chip-row">
+            <span class="chip">⌥Z only by default</span>
+            <span class="chip">HUD hover expand</span>
+            <span class="chip">Reduce Motion aware</span>
+            <span class="chip">Mouse edge resize</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section container">
+      <div class="cta-banner reveal">
+        <img src="assets/app-icon.png" width="72" height="72" alt="" class="cta-icon">
+        <div>
+          <h2>Give your windows somewhere to line up.</h2>
+          <p>TabSwitcher is open source. Clone it, build it, and make it yours.</p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/GreeFoxTheDev/tabswitcher" target="_blank" rel="noopener">View on GitHub</a>
+          <a class="btn btn-ghost light" href="https://github.com/GreeFoxTheDev/tabswitcher/releases" target="_blank" rel="noopener">Releases</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/app-icon.png" width="26" height="26" alt="">
+        <span>TabSwitcher</span>
+        <span class="footer-sep">·</span>
+        <span class="muted">A native macOS window carousel.</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/GreeFoxTheDev/tabswitcher" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/GreeFoxTheDev/tabswitcher/blob/main/README.md" target="_blank" rel="noopener">Documentation</a>
+        <a href="https://github.com/GreeFoxTheDev/tabswitcher/issues" target="_blank" rel="noopener">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
