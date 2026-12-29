@@ -1,14 +1,8 @@
 import AppKit
 import ApplicationServices
+import QuartzCore
 import SwiftUI
 import TabSwitcherCore
-
-/// Horizontal swipe direction on the HUD, normalised to physical finger
-/// movement (left means the fingers moved toward the left edge).
-enum HUDSwipeDirection {
-    case left
-    case right
-}
 
 struct HUDItemViewData: Identifiable {
     let id: String
@@ -19,40 +13,53 @@ struct HUDItemViewData: Identifiable {
     let isActive: Bool
 }
 
+/// Visual metrics for the collapsed (icons-only) and expanded (hovered) HUD.
+struct HUDLayout: Equatable {
+    let itemWidth: CGFloat
+    let showsTitles: Bool
+    let iconSize: CGFloat
+    let titleFontSize: CGFloat
+    let itemHeight: CGFloat
+    let itemSpacing: CGFloat
+    let itemPadding: CGFloat
+    let horizontalPadding: CGFloat
+    let panelHeight: CGFloat
+    let bottomOffset: CGFloat
+}
+
 /// Content of the optional bottom HUD. The active tab is shown in bold with a
 /// subtle fill and every tab is clickable to focus that window.
 struct HUDContentView: View {
     let items: [HUDItemViewData]
-    let itemWidth: CGFloat
-    let showsTitles: Bool
+    let layout: HUDLayout
     let onSelect: (WindowID) -> Void
     @State private var hoveredID: WindowID?
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: layout.itemSpacing) {
             ForEach(items) { item in
-                HStack(spacing: 6) {
+                HStack(spacing: layout.itemSpacing) {
                     if let icon = item.icon {
                         Image(nsImage: icon)
                             .resizable()
                             .interpolation(.high)
-                            .frame(width: 18, height: 18)
+                            .frame(width: layout.iconSize, height: layout.iconSize)
                     } else {
                         Image(systemName: "macwindow")
-                            .font(.system(size: 14, weight: .regular))
-                            .frame(width: 18, height: 18)
+                            .font(.system(size: layout.iconSize * 0.78, weight: .regular))
+                            .frame(width: layout.iconSize, height: layout.iconSize)
                     }
 
-                    if showsTitles {
+                    if layout.showsTitles {
                         Text(item.title.isEmpty ? item.appName : item.title)
-                            .font(.system(size: 11, weight: item.isActive ? .bold : .medium))
+                            .font(.system(size: layout.titleFontSize, weight: item.isActive ? .bold : .medium))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundStyle(item.isActive ? .primary : .secondary)
                     }
                 }
-                .padding(.horizontal, 6)
-                .frame(width: itemWidth, height: 28, alignment: .leading)
+                .padding(.horizontal, layout.itemPadding)
+                .frame(width: layout.itemWidth, height: layout.itemHeight, alignment: layout.showsTitles ? .leading : .center)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(backgroundFill(for: item))
@@ -73,8 +80,8 @@ struct HUDContentView: View {
                 .accessibilityAddTraits(item.isActive ? [.isButton, .isSelected] : [.isButton])
             }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
+        .padding(.horizontal, layout.horizontalPadding)
+        .frame(height: layout.panelHeight)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
@@ -91,49 +98,51 @@ struct HUDContentView: View {
 
 /// Accepts the first click even though the HUD is never the key or active
 /// window, so tabs can be clicked without activating TabSwitcher first.
-/// Also turns two-finger horizontal swipes over the bar into window switching.
+/// Tracks pointer entry/exit so the bar can expand while hovered.
 private final class HUDHostingView: NSHostingView<HUDContentView> {
-    var onSwipe: ((HUDSwipeDirection) -> Void)?
-
-    private var swipeAccumulator: CGFloat = 0
-    private var swipeTriggered = false
-    private var lastScrollTime: TimeInterval = 0
-    private static let swipeThreshold: CGFloat = 42
+    var onHoverChange: ((Bool) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+    private var isHovering = false
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func scrollWheel(with event: NSEvent) {
-        // Ignore inertial scrolling after the fingers lift so one swipe only
-        // switches once.
-        if event.momentumPhase != [] { return }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        if event.phase == .began || event.phase == .mayBegin
-            || now - lastScrollTime > 0.25 {
-            swipeAccumulator = 0
-            swipeTriggered = false
-        }
-        lastScrollTime = now
-
-        if event.phase == .ended || event.phase == .cancelled {
-            swipeAccumulator = 0
-            swipeTriggered = false
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        // Keep one persistent tracking area. Removing and re-adding it while
+        // the panel frame animates produces spurious exit/enter events that
+        // make the HUD oscillate between collapsed and expanded. With
+        // `.inVisibleRect` the area follows the view's bounds automatically.
+        if let hoverTrackingArea, trackingAreas.contains(where: { $0 === hoverTrackingArea }) {
             return
         }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
 
-        // Only horizontal gestures; vertical wheel scrolling passes through.
-        guard abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) else { return }
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard !isHovering else { return }
+        isHovering = true
+        onHoverChange?(true)
+    }
 
-        // scrollingDeltaX follows the user's natural-scrolling preference;
-        // flip it when inverted so "left" is always physical fingers left.
-        let physicalDelta = event.isDirectionInvertedFromDevice
-            ? -event.scrollingDeltaX
-            : event.scrollingDeltaX
-        swipeAccumulator += physicalDelta
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        guard isHovering else { return }
+        // Ignore spurious exits while the frame is changing under the pointer.
+        if let window, window.frame.contains(NSEvent.mouseLocation) { return }
+        isHovering = false
+        onHoverChange?(false)
+    }
 
-        guard !swipeTriggered, abs(swipeAccumulator) >= Self.swipeThreshold else { return }
-        swipeTriggered = true
-        onSwipe?(swipeAccumulator < 0 ? .left : .right)
+    func resetHover() {
+        isHovering = false
     }
 }
 
@@ -148,17 +157,34 @@ final class HUDPanel: NSPanel {
 /// never activates TabSwitcher or takes keyboard focus.
 final class HUDController {
     var onSelectWindow: ((WindowID) -> Void)?
-    /// Called for a two-finger swipe over the HUD: left goes to the next
-    /// (right-hand) window, right goes to the previous (left-hand) window.
-    var onSwipe: ((HUDSwipeDirection) -> Void)?
 
     private let panel: HUDPanel
     private let hostingView: HUDHostingView
     private var iconCache: [String: NSImage] = [:]
+    private var isExpanded = false
+    private var currentItems: [HUDItem] = []
+    private var currentScreen: NSScreen?
+    private var currentBottomY: CGFloat = 0
+    private var lastTargetFrame: NSRect?
+    private var lastContentSignature: HUDContentSignature?
+
+    private struct HUDContentSignature: Equatable {
+        struct Item: Equatable {
+            let id: String
+            let windowID: WindowID
+            let appName: String
+            let title: String
+            let isActive: Bool
+            let hasIcon: Bool
+        }
+
+        let items: [Item]
+        let layout: HUDLayout
+    }
 
     init() {
         panel = HUDPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 38),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 40),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -171,6 +197,7 @@ final class HUDController {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .statusBar
+        panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [
             .canJoinAllSpaces,
             .fullScreenAuxiliary,
@@ -179,18 +206,22 @@ final class HUDController {
         ]
         panel.isReleasedWhenClosed = false
 
+        let initialLayout = Self.makeLayout(
+            count: 1,
+            visible: NSRect(x: 0, y: 0, width: 320, height: 40),
+            expanded: false
+        )
         hostingView = HUDHostingView(
             rootView: HUDContentView(
                 items: [],
-                itemWidth: 120,
-                showsTitles: true,
+                layout: initialLayout,
                 onSelect: { _ in }
             )
         )
-        hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 38)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 40)
         hostingView.autoresizingMask = [.width, .height]
-        hostingView.onSwipe = { [weak self] direction in
-            self?.onSwipe?(direction)
+        hostingView.onHoverChange = { [weak self] hovering in
+            self?.hoverChanged(hovering)
         }
         panel.contentView = hostingView
     }
@@ -204,7 +235,7 @@ final class HUDController {
         let visible = screen.visibleFrame
         let dock = dockInfo(for: screen)
         if dock.visible && dockBehavior == .hide {
-            hide()
+            collapseAndHide()
             return
         }
 
@@ -216,29 +247,100 @@ final class HUDController {
             bottomY = max(bottomY, dockTop)
         }
 
+        currentItems = items
+        currentScreen = screen
+        currentBottomY = bottomY
+        applyLayout(animated: false)
+        if !panel.isVisible {
+            hostingView.resetHover()
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func hide() {
+        isExpanded = false
+        currentItems = []
+        currentScreen = nil
+        lastTargetFrame = nil
+        lastContentSignature = nil
+        hostingView.resetHover()
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
+    }
+
+    private func collapseAndHide() {
+        hide()
+    }
+
+    private func hoverChanged(_ hovering: Bool) {
+        guard hovering != isExpanded else { return }
+        guard !currentItems.isEmpty, currentScreen != nil else { return }
+        isExpanded = hovering
+        applyLayout(animated: true)
+    }
+
+    /// Computes bar metrics and frame for the current items and state. The
+    /// collapsed state is icons-only; the expanded state is larger than the
+    /// former fixed 38 pt bar and reveals window titles.
+    private static func makeLayout(
+        count: Int,
+        visible: NSRect,
+        expanded: Bool
+    ) -> HUDLayout {
         let horizontalMargin: CGFloat = 16
-        let available = max(200, visible.width - horizontalMargin * 2)
-        let count = CGFloat(items.count)
-        let spacing: CGFloat = 6
-        let horizontalPadding: CGFloat = 20
+        let available = max(120, visible.width - horizontalMargin * 2)
+        let countF = CGFloat(max(1, count))
 
+        // Expanded matches the pre-overhaul HUD size (38 pt bar, 150 pt max tabs).
+        let spacing: CGFloat = expanded ? 6 : 4
+        let horizontalPadding: CGFloat = expanded ? 20 : 16
+        let maxItemWidth: CGFloat = expanded ? 150 : 30
         let rawItemWidth = floor(
-            (available - horizontalPadding - spacing * max(0, count - 1)) / max(1, count)
+            (available - horizontalPadding - spacing * (countF - 1)) / countF
         )
-        let itemWidth = min(150, max(20, rawItemWidth))
-        let showsTitles = itemWidth >= 78
-        let naturalWidth = horizontalPadding + count * itemWidth + spacing * max(0, count - 1)
-        let panelWidth = min(available, max(100, naturalWidth))
-        let panelHeight: CGFloat = 38
+        let itemWidth = max(12, min(maxItemWidth, rawItemWidth))
+        let showsTitles = expanded && itemWidth >= 78
+        return HUDLayout(
+            itemWidth: itemWidth,
+            showsTitles: showsTitles,
+            iconSize: expanded ? 18 : 18,
+            titleFontSize: 11,
+            itemHeight: expanded ? 28 : 24,
+            itemSpacing: spacing,
+            itemPadding: expanded ? 6 : 0,
+            horizontalPadding: horizontalPadding / 2,
+            panelHeight: expanded ? 38 : 32,
+            // Keep the bottom edge fixed so a pointer inside the collapsed bar
+            // stays inside the expanded bar while the transition runs.
+            bottomOffset: 12
+        )
+    }
 
+    private func applyLayout(animated: Bool) {
+        guard let screen = currentScreen, !currentItems.isEmpty else { return }
+        let visible = screen.visibleFrame
+        let layout = Self.makeLayout(
+            count: currentItems.count,
+            visible: visible,
+            expanded: isExpanded
+        )
+
+        let horizontalMargin: CGFloat = 16
+        let available = max(120, visible.width - horizontalMargin * 2)
+        let countF = CGFloat(currentItems.count)
+        let naturalWidth = layout.horizontalPadding * 2
+            + countF * layout.itemWidth
+            + layout.itemSpacing * (countF - 1)
+        let panelWidth = min(available, max(40, naturalWidth))
         let frame = NSRect(
             x: floor(visible.midX - panelWidth / 2),
-            y: floor(bottomY + 12),
+            y: floor(currentBottomY + layout.bottomOffset),
             width: panelWidth,
-            height: panelHeight
+            height: layout.panelHeight
         )
 
-        let viewData = items.map { item -> HUDItemViewData in
+        let viewData = currentItems.map { item -> HUDItemViewData in
             HUDItemViewData(
                 id: item.id,
                 windowID: item.windowID,
@@ -249,23 +351,42 @@ final class HUDController {
             )
         }
 
-        hostingView.rootView = HUDContentView(
-            items: viewData,
-            itemWidth: itemWidth,
-            showsTitles: showsTitles,
-            onSelect: { [weak self] windowID in
-                self?.onSelectWindow?(windowID)
-            }
+        let signature = HUDContentSignature(
+            items: viewData.map {
+                .init(
+                    id: $0.id,
+                    windowID: $0.windowID,
+                    appName: $0.appName,
+                    title: $0.title,
+                    isActive: $0.isActive,
+                    hasIcon: $0.icon != nil
+                )
+            },
+            layout: layout
         )
-        panel.setFrame(frame, display: true, animate: false)
-        if !panel.isVisible {
-            panel.orderFrontRegardless()
+        if signature != lastContentSignature {
+            lastContentSignature = signature
+            hostingView.rootView = HUDContentView(
+                items: viewData,
+                layout: layout,
+                onSelect: { [weak self] windowID in
+                    self?.onSelectWindow?(windowID)
+                }
+            )
         }
-    }
 
-    func hide() {
-        if panel.isVisible {
-            panel.orderOut(nil)
+        // Skip identical frame updates (the 300 ms scan calls update often)
+        // so they cannot interrupt an in-flight hover expansion/collapse.
+        guard lastTargetFrame != frame || !panel.isVisible else { return }
+        lastTargetFrame = frame
+        if animated && panel.isVisible {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true, animate: false)
         }
     }
 

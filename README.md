@@ -151,8 +151,9 @@ Notes:
   when focusing with `⌥H/L`, 320 ms when reordering with `⌥⇧H/L`, 260 ms when
   a window is added/removed, and 340 ms on entry. Sizes snap once when a window
   first enters the strip; only positions are animated, using real Accessibility
-  position updates. Frames are paced to the display's refresh rate (60 Hz, or
-  120 Hz on ProMotion displays) and positions are sent with sub-pixel precision.
+  position updates. Frames are paced to the display's **maximum refresh rate**
+  (60 Hz, 120 Hz on ProMotion, 144 Hz or higher on fast external displays, with
+  no artificial cap) and positions are sent with sub-pixel precision.
   Each window has its own non-blocking, latest-wins position channel: the
   animation clock never waits for an app's Accessibility response, slow apps
   coalesce to the newest point instead of building a laggy backlog, and fast
@@ -205,13 +206,14 @@ apps that expose only custom window types will not be managed.
   over the managed windows.
 - Optional **Show Window HUD** (options window/menu-bar menu, stored in
   `UserDefaults` key `showHUD`, default off): a borderless, non-activating panel
-  near the bottom of the primary screen listing app icons and window titles in
-  carousel order. The active tab is shown in **bold** with a subtle fill, and
-  **clicking any tab focuses that window** without activating TabSwitcher itself.
-  A **two-finger horizontal swipe** over the HUD moves to the next window
-  (swipe left) or previous window (swipe right); inertial scrolling is ignored so
-  one swipe switches once. It is hidden outside management mode and never draws
-  over the managed windows.
+  near the bottom of the primary screen listing the windows in carousel order.
+  It is **collapsed to compact icons only** normally (32 pt tall). When the
+  pointer moves over it, it **expands** to the original bar size (38 pt tall,
+  150 pt max tabs with 18 pt icons and window titles) and collapses back to
+  icons when the pointer leaves. The
+  active tab is shown in **bold** with a subtle fill, and **clicking any tab
+  focuses that window** without activating TabSwitcher itself. It is hidden
+  outside management mode and never draws over the managed windows.
 - **Dock behavior (`hudDockBehavior`, default `hide`):** while the Dock is visible
   or active (including an auto-hidden Dock sliding into view), the HUD either
   hides (default) or moves up above the Dock. The Dock's actual accessibility bar
@@ -370,8 +372,9 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
   TabSwitcher's frames or steal activation; behavior alongside them is not
   supported.
 - **Animation is position-only and driven over Accessibility.** Intermediate
-  frames are real `AXPosition` updates paced to the display refresh rate (60–120
-  fps); some apps throttle or reject frequent position writes, in which case that
+  frames are real `AXPosition` updates paced to the display refresh rate limit
+  reported by macOS (no 60/120 cap); some apps throttle or reject frequent
+  position writes, in which case that
   window's motion is coalesced and may look less smooth than windows that accept
   every frame (the slide still finishes on time because progress is wall-clock
   based). Because apps apply Accessibility moves independently, a slow app can
@@ -433,7 +436,8 @@ Not yet verified by an automated or interactive end-to-end run:
   (enter via hotkey, periodic 300 ms scans adding/closing/minimizing windows,
   external focus adoption, new-window insertion and selection live).
 - Visual behavior of the optional HUD (including clicking a HUD tab, the bold
-  active tab, two-finger swipe switching, and the Dock hide/move options),
+  active tab, icon-only collapse and hover expansion, and the Dock hide/move
+  options),
   options window after grant/revoke/reopen, and the
   "Close"/"Open System Settings"/"Recheck" buttons, beyond the initial setup
   window shown at launch.

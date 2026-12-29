@@ -27,15 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onSelectWindow = { [weak self] windowID in
             self?.modeController.focusWindow(windowID)
         }
-        hud.onSwipe = { [weak self] direction in
-            guard let self, self.modeController.isActive else { return }
-            switch direction {
-            case .left:
-                self.modeController.focusRight()
-            case .right:
-                self.modeController.focusLeft()
-            }
-        }
         onboarding = OnboardingWindowController(permissions: permissions, preferences: preferences)
 
         hotKeys = HotKeyManager()

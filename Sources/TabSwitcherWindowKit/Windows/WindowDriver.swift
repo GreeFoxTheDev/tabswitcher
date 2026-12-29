@@ -27,8 +27,8 @@ public struct DriverRequest {
     public let focus: DriverWindow?
     /// Slide animation for this transition. `.instant` moves windows directly.
     public let animation: AnimationCurve
-    /// Refresh rate of the target display; used to pace animation frames
-    /// (clamped to 60...120 Hz). Defaults to 60 Hz.
+    /// Refresh rate of the target display; used to pace animation frames at the
+    /// display limit (its maximum refresh rate). Defaults to 60 Hz.
     public let displayRefreshRate: Double
     /// When non-nil, the driver ignores `placements` and computes a packed
     /// variable-width layout from the windows' actual widths, centering this
@@ -618,9 +618,10 @@ public final class WindowDriver {
         observedSizes: inout [CGSize],
         failures: inout [DriverFailure]
     ) -> Bool {
-        // Match the display (60 Hz or ProMotion 120 Hz) instead of hard-coding
-        // 60 fps, so each displayed frame gets a new position.
-        let rate = min(max(refreshRate, 60), 120)
+        // Pace frames at the display's maximum refresh rate (60, 120, 144 Hz,
+        // etc.) instead of applying an artificial cap, so each displayed frame
+        // can get a new position.
+        let rate = refreshRate > 0 ? refreshRate : 60
         let frameInterval: TimeInterval = 1.0 / rate
         let start = ProcessInfo.processInfo.systemUptime
         let duration = animation.duration

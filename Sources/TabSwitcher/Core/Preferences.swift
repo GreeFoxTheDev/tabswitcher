@@ -66,6 +66,7 @@ final class Preferences: ObservableObject {
         }
     }
 
+
     private let defaults: UserDefaults
     /// Called after a preference was changed and persisted.
     var onChange: (() -> Void)?

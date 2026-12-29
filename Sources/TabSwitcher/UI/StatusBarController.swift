@@ -53,6 +53,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         resizeAnimationsMenuItem.target = self
         resizeAnimationsMenuItem.state = .on
 
+
         let quitItem = NSMenuItem(
             title: "Quit TabSwitcher",
             action: #selector(quit),
@@ -128,6 +129,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func toggleResizeAnimations() {
         onToggleResizeAnimations?()
     }
+
 
     @objc private func quit() {
         onQuit?()
