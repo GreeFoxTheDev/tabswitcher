@@ -4,6 +4,8 @@ import AppKit
 final class StatusBarController: NSObject, NSMenuDelegate {
     var onOpenSetup: (() -> Void)?
     var onToggleHUD: (() -> Void)?
+    var onToggleAnimations: (() -> Void)?
+    var onToggleResizeAnimations: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private let statusItem: NSStatusItem
@@ -11,6 +13,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusMenuItem = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
     private let shortcutMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let hudMenuItem = NSMenuItem(title: "Show Window HUD", action: nil, keyEquivalent: "")
+    private let animationsMenuItem = NSMenuItem(title: "Animate Transitions", action: nil, keyEquivalent: "")
+    private let resizeAnimationsMenuItem = NSMenuItem(title: "Animate Resizing", action: nil, keyEquivalent: "")
 
     override init() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -26,12 +30,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         statusMenuItem.isEnabled = false
-        shortcutMenuItem.title = "⌥Z Toggle  ·  ⌥H/⌥L Focus  ·  ⌥⇧H/⌥⇧L Move  ·  Esc Cancel"
+        shortcutMenuItem.title = "⌥Z Toggle  ·  ⌥H/⌥L Focus  ·  ⌥⇧H/⌥⇧L Move  ·  ⌥⇧=/⌥⇧− Resize  ·  Esc Cancel"
         shortcutMenuItem.isEnabled = false
         shortcutMenuItem.toolTip = "Shortcuts follow the printed letters on the current keyboard layout."
 
         let setupItem = NSMenuItem(
-            title: "Setup & Permissions…",
+            title: "Open TabSwitcher…",
             action: #selector(openSetup),
             keyEquivalent: ""
         )
@@ -40,6 +44,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         hudMenuItem.action = #selector(toggleHUD)
         hudMenuItem.target = self
         hudMenuItem.state = .off
+
+        animationsMenuItem.action = #selector(toggleAnimations)
+        animationsMenuItem.target = self
+        animationsMenuItem.state = .on
+
+        resizeAnimationsMenuItem.action = #selector(toggleResizeAnimations)
+        resizeAnimationsMenuItem.target = self
+        resizeAnimationsMenuItem.state = .on
 
         let quitItem = NSMenuItem(
             title: "Quit TabSwitcher",
@@ -52,6 +64,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(setupItem)
         menu.addItem(hudMenuItem)
+        menu.addItem(animationsMenuItem)
+        menu.addItem(resizeAnimationsMenuItem)
         menu.addItem(.separator())
         menu.addItem(shortcutMenuItem)
         menu.addItem(.separator())
@@ -61,9 +75,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         statusItem.menu = menu
     }
 
-    func update(statusText: String, modeActive: Bool, showHUD: Bool) {
+    func update(
+        statusText: String,
+        modeActive: Bool,
+        showHUD: Bool,
+        animationsEnabled: Bool,
+        resizeAnimationsEnabled: Bool
+    ) {
         statusMenuItem.title = statusText
         hudMenuItem.state = showHUD ? .on : .off
+        animationsMenuItem.state = animationsEnabled ? .on : .off
+        resizeAnimationsMenuItem.state = resizeAnimationsEnabled ? .on : .off
         shortcutMenuItem.isHidden = !modeActive
         statusItem.button?.toolTip = "TabSwitcher — \(statusText)"
         applyIcon(modeActive: modeActive)
@@ -97,6 +119,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleHUD() {
         onToggleHUD?()
+    }
+
+    @objc private func toggleAnimations() {
+        onToggleAnimations?()
+    }
+
+    @objc private func toggleResizeAnimations() {
+        onToggleResizeAnimations?()
     }
 
     @objc private func quit() {

@@ -41,11 +41,19 @@ TabSwitcher needs **System Settings → Privacy & Security → Accessibility** a
 to read window titles/positions and to move/focus other applications' windows. It
 does not need Screen Recording, Full Disk Access, or Input Monitoring.
 
-1. Launch `build/TabSwitcher.app`. Until access is granted, a setup window opens.
+1. Launch `build/TabSwitcher.app`. The TabSwitcher options window opens; until
+   access is granted it shows the Accessibility setup steps.
 2. Click **Request Access**. macOS adds TabSwitcher to the Accessibility list and
    opens the relevant System Settings pane.
-3. Turn TabSwitcher on there. The setup window polls every second and switches to
+3. Turn TabSwitcher on there. The window polls every second and switches to
    "Accessibility access granted"; you can close it once it does.
+
+Opening TabSwitcher again while it is already running (from Spotlight, Finder, or
+`open`) brings this options window to the front instead of being a no-op. The same
+window is available from the menu-bar item under **Open TabSwitcher…** and contains
+the **Animate window transitions**, **Animate window resizing** and **Show window
+HUD** switches. It is also shown on every normal launch so the options are easy to
+find.
 
 Notes:
 
@@ -64,9 +72,11 @@ Notes:
 
 | Shortcut | Action |
 | --- | --- |
-| `⌥ Z` | Enter management mode; press again to exit and **keep** the new arrangement and focused window |
+| `⌥ Z` | Enter management mode; press again to exit, return every window to its previous position, and keep the selected window focused |
 | `⌥ H` / `⌥ L` | Focus the window to the left / right (wraps at the ends) |
 | `⌥ ⇧ H` / `⌥ ⇧ L` | Move the focused window left / right (stops at the ends) |
+| `⌥ ⇧ =` / `⌥ ⇧ -` | Widen / narrow the focused window (neighbours keep their sizes and slide outward/inward) |
+| Mouse edge drag | Resize any managed window; its neighbours reflow around it |
 | `Esc` | Cancel management mode and **restore** the saved frames and previous focus |
 
 - Shortcuts follow the letters **printed** on the current keyboard layout. For
@@ -95,10 +105,12 @@ Notes:
 4. Gives every window the usable height of the primary display and half its usable
    width, clamped by each application's own minimum/maximum size. The size actually
    accepted by the app is what positions the window.
-5. Lays the windows out in a strip where the active window is centered; endpoints
-   clamp so the strip never shows empty space past its ends. Non-intersecting slots
-   park off-screen while leaving a 3 pt sliver visible. The active window is focused
-   immediately.
+5. Lays the windows out edge-to-edge in a packed strip using each window's actual
+   width, so neighbours are always flush and gaps cannot open even when an app
+   clamps a window narrower or wider than half the display. The active window is
+   centered; endpoints clamp so the strip never shows empty space past its ends.
+   Windows that are completely outside the viewport park off-screen while leaving a
+   3 pt sliver visible. The active window is focused immediately.
 
 ### While managing
 
@@ -116,14 +128,52 @@ Notes:
   1 s guard period following our own focus commands.
 - Sizes are normalized once per window per session; if a window's size changes
   afterwards and differs from what was normalized, it is normalized again.
+- **Resizing with the keyboard:** `⌥⇧=` widens and `⌥⇧-` narrows the focused
+  window in steps of about 5% of the usable display width (minimum ~15% of the
+  display). Only that window changes size; the packed layout shifts its
+  neighbours outward or inward so the group stays flush, with the focused window
+  centered. The actual size accepted by the app is adopted for the next step, and
+  limits learned from app clamping stop further presses cleanly. Windows at the
+  strip ends resize inward from the screen edge so the requested width always
+  fits. With **Animate window resizing** enabled, the active window's width and
+  the neighbours' positions are interpolated together on each frame, keeping the
+  strip flush throughout; if an app clamps mid-way the strip re-seats once at the
+  final width.
+- **Resizing with the mouse:** while managing, drag any managed window's edge as
+  usual. A 30 Hz probe of the active window (plus the 300 ms full scan for other
+  windows) adopts the new width instead of snapping it back, keeps the active
+  window's left edge under the cursor, and reflows its neighbours with the same
+  animation. The active window stays where you dragged it until the next focus,
+  move or keyboard resize recenters the strip.
 - No tint, dim, border, highlight card or overlay is drawn over the real windows.
   Only the active window's native appearance shows which window is focused.
-  Transitions are instant; there is no animation.
+- Windows **slide** to their new positions with ease-in-out curves: 240 ms
+  when focusing with `⌥H/L`, 320 ms when reordering with `⌥⇧H/L`, 260 ms when
+  a window is added/removed, and 340 ms on entry. Sizes snap once when a window
+  first enters the strip; only positions are animated, using real Accessibility
+  position updates. Frames are paced to the display's refresh rate (60 Hz, or
+  120 Hz on ProMotion displays) and positions are sent with sub-pixel precision.
+  Each window has its own non-blocking, latest-wins position channel: the
+  animation clock never waits for an app's Accessibility response, slow apps
+  coalesce to the newest point instead of building a laggy backlog, and fast
+  windows keep smooth frames. The last frame is written and awaited explicitly
+  so every window settles exactly in its slot. A newer layout interrupts an
+  in-flight slide and continues from the window's current on-screen position.
+  `Esc` restore and quit restore are always immediate. Animations can be turned
+  off from the options window or **Animate Transitions** in the menu-bar menu
+  (`UserDefaults` key `animationsEnabled`, default on) and are automatically
+  skipped when macOS **Reduce Motion** is enabled. Resize animations are
+  controlled separately by **Animate window resizing** / **Animate Resizing**
+  (`UserDefaults` key `resizeAnimationsEnabled`, default on) and require both
+  switches to be on; Reduce Motion turns them off as well.
 
 ### Leaving
 
-- `⌥ Z` (keep): stops scanning, performs a final layout/focus for the current
-  arrangement, and clears the saved snapshot. The windows stay in the carousel.
+- `⌥ Z` (exit): stops scanning, restores every saved window to the frame it had
+  before entering management mode (windows opened during the session get the
+  frame they were first seen at), and keeps the window selected in the carousel
+  focused/frontmost. Restoring uses the same barrier path as cancel, so windows
+  never remain scattered across the carousel layout.
 - `Esc` / cancel: restores every saved window that still exists (skipping ones that
   were minimized or have disappeared) and restores the previous focus, then reports
   how many windows were restored, skipped or were unavailable.
@@ -153,11 +203,28 @@ apps that expose only custom window types will not be managed.
 
 - Default: no overlays at all. TabSwitcher never activates itself and never draws
   over the managed windows.
-- Optional **Show Window HUD** (menu-bar menu, stored in `UserDefaults` key
-  `showHUD`, default off): a borderless, click-through, non-activating panel near
-  the bottom of the primary screen listing app icons and window titles in carousel
-  order. It has no active-window highlight so it cannot contradict the real
-  window's native focus appearance. It is hidden outside management mode.
+- Optional **Show Window HUD** (options window/menu-bar menu, stored in
+  `UserDefaults` key `showHUD`, default off): a borderless, non-activating panel
+  near the bottom of the primary screen listing app icons and window titles in
+  carousel order. The active tab is shown in **bold** with a subtle fill, and
+  **clicking any tab focuses that window** without activating TabSwitcher itself.
+  A **two-finger horizontal swipe** over the HUD moves to the next window
+  (swipe left) or previous window (swipe right); inertial scrolling is ignored so
+  one swipe switches once. It is hidden outside management mode and never draws
+  over the managed windows.
+- **Dock behavior (`hudDockBehavior`, default `hide`):** while the Dock is visible
+  or active (including an auto-hidden Dock sliding into view), the HUD either
+  hides (default) or moves up above the Dock. The Dock's actual accessibility bar
+  frame is used for the raised position, so it clears both permanently shown and
+  auto-hidden Dock appearances. The two radio options are in the options window
+  under **When the Dock is active**.
+- Options window (opened from the menu-bar item, or by launching/reopening the
+  app): **Animate window transitions** (`animationsEnabled`, default on, also
+  honors Reduce Motion), **Animate window resizing** (`resizeAnimationsEnabled`,
+  default on, also honors Reduce Motion), **Show window HUD** (`showHUD`,
+  default off) and **When the Dock is active** (hide the HUD by default, or move
+  it up with the Dock), plus Accessibility status, setup steps and shortcut
+  reference. The menu-bar menu has matching animation/HUD toggles.
 
 ## Architecture
 
@@ -166,23 +233,25 @@ Sources/
   TabSwitcherCore/        Pure, testable logic (no AppKit/AX dependencies)
     WindowID.swift        Stable identity: (pid, CGWindowID)
     DisplayGeometry.swift Usable/full frames in top-left global coordinates
-    StripLayout.swift     Slot geometry, centering, endpoint clamp, parking, target frames
+    StripLayout.swift     Packed variable-width geometry, slot fallback, parking, target frames
     StripOrder.swift      Focus wrap, reorder bounds, insert/remove rules
     WindowMatcher.swift   AX↔CG matching algorithm
+    AnimationCurve.swift  Durations, easing, progress for slide transitions
   TabSwitcherWindowKit/   Window inspection and mutation (importable, tested by AXProbe)
     DisplayProvider.swift NSScreen → top-left global display geometry
     AXBridge.swift        Typed wrappers for AX attributes, frames, focus
     WindowScanner.swift   CG enumeration, AX eligibility, matching, focus snapshot
-    WindowDriver.swift    Serial queue: latest-wins layouts, barrier restores, focus
+    WindowDriver.swift    Serial queue: latest-wins layouts, packed widths, barrier restores, focus
   TabSwitcher/            The menu-bar app
     main.swift            NSApplication (accessory) + AppDelegate
-    AppDelegate.swift     Wiring: permissions, hotkeys, mode, HUD, status item
+    AppDelegate.swift     Wiring: permissions, hotkeys, mode, HUD, status item, reopen
     Core/ModeController.swift  Session state machine, enter/scan/diff/exit/cancel
+    Core/Preferences.swift     Shared options persisted in UserDefaults
     Input/HotKeyManager.swift  Carbon global hotkeys + layout-change re-registration
     Input/KeyboardLayout.swift TIS + UCKeyTranslate printed-letter → keycode resolution
     Permissions/PermissionManager.swift  Trust polling and System Settings links
     UI/HUDController.swift       Optional non-activating HUD panel
-    UI/OnboardingView.swift      SwiftUI setup/permission window
+    UI/OnboardingView.swift      SwiftUI options/setup/permission window
     UI/StatusBarController.swift Menu-bar item and menu
   AXProbe/main.swift      Diagnostics and real-window verification tool
 Tests/TabSwitcherCoreTests/  XCTest coverage for layout, order and matching
@@ -300,8 +369,19 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
   relocate windows (yabai, Rift, native tiling, etc.) may immediately override
   TabSwitcher's frames or steal activation; behavior alongside them is not
   supported.
-- **No animation.** Transitions are instant by design so layout never lies about
-  where a window actually is.
+- **Animation is position-only and driven over Accessibility.** Intermediate
+  frames are real `AXPosition` updates paced to the display refresh rate (60–120
+  fps); some apps throttle or reject frequent position writes, in which case that
+  window's motion is coalesced and may look less smooth than windows that accept
+  every frame (the slide still finishes on time because progress is wall-clock
+  based). Because apps apply Accessibility moves independently, a slow app can
+  lag slightly behind others for a moment during a slide; the final frame is
+  awaited to remove leftover gaps. Resizing writes both position and size each
+  frame for the changing window, so some apps may animate it less smoothly than
+  the neighbour slides; if an app clamps the requested size the strip re-seats to
+  the accepted width at the end. An app that refuses position changes simply
+  stays where it is and is reported. Restore on `Esc`/quit is intentionally
+  instant.
 - **Escape is only consumed in management mode.** Outside it, Esc passes through
   normally; Z/H/L always require Option (and Shift for moves).
 - **Menus and other non-standard windows are skipped** by the subrole/role filter.
@@ -314,11 +394,15 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
 
 - `swift build` completes without errors or warnings for all targets.
-- `swift test`: **32 unit tests, 0 failures** covering strip layout geometry
-  (clamping, centering, non-zero screen origin, oversized windows, parking),
+- `swift test`: **47 unit tests, 0 failures** covering strip layout geometry
+  (packed variable-width layout with flush neighbours, resize shifting neighbours
+  outward without shrinking them, anchored mouse-resize layouts, endpoint
+  clamping, non-zero screen origin, oversized windows, parking),
   strip ordering (wrap, bounded reorder, insertion, removal neighbor rules, empty
-  state) and AX↔CG matching (exact/approximate matches, size disagreement,
-  one-to-one assignment, title tie-breaking, prior bindings).
+  state), AX↔CG matching (exact/approximate matches, size disagreement,
+  one-to-one assignment, title tie-breaking, prior bindings) and animation
+  curves (instant/zero/negative durations, endpoint values, easing shapes,
+  monotonic progress, interpolation direction, preset ordering).
 - `./Scripts/build-app.sh release` produces a correctly structured, ad-hoc-signed
   `TabSwitcher.app`; launching it showed the SwiftUI setup window and menu-bar
   status item, and the app reported granted Accessibility access in that run.
@@ -338,13 +422,20 @@ Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
 Not yet verified by an automated or interactive end-to-end run:
 
 - Real physical key presses driving the Carbon hotkeys in the final bundle
-  (`⌥Z`, `⌥H/L`, `⌥⇧H/L`, `Esc`), including layout changes (only the keycode
+  (`⌥Z`, `⌥H/L`, `⌥⇧H/L`, `⌥⇧=`, `⌥⇧-`, `Esc`), including layout changes (only the keycode
   resolver was checked against the ABC layout, resolving Z→6, H→4, L→37).
+- Perceived smoothness/visual quality of the slide animations with real app
+  windows, and animation interruption under rapid key presses. The animation
+  timing/easing math is unit-tested and the driver/probe compile and run
+  instant/reorder layouts, but no interactive end-to-end visual check has been
+  performed yet.
 - Full interactive transitions through the bundled app's `ModeController`
   (enter via hotkey, periodic 300 ms scans adding/closing/minimizing windows,
   external focus adoption, new-window insertion and selection live).
-- Visual behavior of the optional HUD, onboarding window after grant/revoke, and
-  the "Close"/"Open System Settings"/"Recheck" buttons, beyond the initial setup
+- Visual behavior of the optional HUD (including clicking a HUD tab, the bold
+  active tab, two-finger swipe switching, and the Dock hide/move options),
+  options window after grant/revoke/reopen, and the
+  "Close"/"Open System Settings"/"Recheck" buttons, beyond the initial setup
   window shown at launch.
 - Permission revocation while a session is active, quit-during-session restore,
   multi-Space/full-screen edge cases, keyboard layouts other than ABC, and
@@ -354,4 +445,5 @@ Not yet verified by an automated or interactive end-to-end run:
 Manual smoke test still recommended on a normal desktop: build the bundle, grant
 Accessibility, open 3 apps (at least one with two windows), press `⌥Z`, check the
 active window is centered/focused, try `⌥L`/`⌥H`, `⌥⇧L`/`⌥⇧H`, then `Esc` to verify
-restore and `⌥Z` twice to verify keep-mode.
+restore and `⌥Z` twice to verify exit restores window positions while keeping the
+selected window focused.

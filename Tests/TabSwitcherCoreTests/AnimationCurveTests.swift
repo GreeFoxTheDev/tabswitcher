@@ -1,0 +1,75 @@
+import XCTest
+@testable import TabSwitcherCore
+
+final class AnimationCurveTests: XCTestCase {
+    func testInstantIsNeverAnimatedAndReportsComplete() {
+        XCTAssertFalse(AnimationCurve.instant.isAnimated)
+        XCTAssertEqual(AnimationCurve.instant.progress(at: 0), 1)
+        XCTAssertEqual(AnimationCurve.instant.interpolate(from: 10, to: 30, at: 0), 30)
+    }
+
+    func testZeroDurationCurveIsInstantEvenWithEasing() {
+        let curve = AnimationCurve(duration: 0, easing: .easeInOutCubic)
+        XCTAssertFalse(curve.isAnimated)
+        XCTAssertEqual(curve.progress(at: 0.5), 1)
+    }
+
+    func testNegativeDurationIsClampedToZero() {
+        let curve = AnimationCurve(duration: -1)
+        XCTAssertEqual(curve.duration, 0)
+        XCTAssertFalse(curve.isAnimated)
+    }
+
+    func testEaseOutCubicHitsEndpointsAndFrontLoadsMotion() {
+        let curve = AnimationCurve(duration: 0.2, easing: .easeOutCubic)
+        XCTAssertEqual(curve.progress(at: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(curve.progress(at: 0.2), 1, accuracy: 1e-9)
+        // Halfway through time, an ease-out curve has covered most of the distance.
+        XCTAssertGreaterThan(curve.progress(at: 0.1), 0.5)
+        XCTAssertEqual(curve.progress(at: 0.1), 0.875, accuracy: 1e-9)
+    }
+
+    func testEaseInOutCubicIsSymmetric() {
+        let curve = AnimationCurve(duration: 0.24, easing: .easeInOutCubic)
+        let quarter = curve.progress(at: 0.06)
+        let threeQuarters = curve.progress(at: 0.18)
+        XCTAssertEqual(quarter, 0.0625, accuracy: 1e-9)
+        XCTAssertEqual(quarter + threeQuarters, 1, accuracy: 1e-9)
+        XCTAssertEqual(curve.progress(at: 0.12), 0.5, accuracy: 1e-9)
+    }
+
+    func testProgressClampsElapsedTimeAndIsMonotonic() {
+        for curve in [
+            AnimationCurve(duration: 0.18, easing: .linear),
+            AnimationCurve(duration: 0.18, easing: .easeOutCubic),
+            AnimationCurve(duration: 0.24, easing: .easeInOutCubic)
+        ] {
+            XCTAssertEqual(curve.progress(at: -1), 0)
+            XCTAssertEqual(curve.progress(at: 10), 1)
+            var previous = -1.0
+            for step in 0...40 {
+                let progress = curve.progress(at: curve.duration * Double(step) / 40)
+                XCTAssertGreaterThanOrEqual(progress, previous)
+                XCTAssertLessThanOrEqual(progress, 1)
+                previous = progress
+            }
+        }
+    }
+
+    func testLinearInterpolation() {
+        let curve = AnimationCurve(duration: 1, easing: .linear)
+        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 0), 100, accuracy: 1e-9)
+        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 0.25), 125, accuracy: 1e-9)
+        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 1), 200, accuracy: 1e-9)
+        // Handles reversed direction.
+        XCTAssertEqual(curve.interpolate(from: 200, to: 100, at: 0.5), 150, accuracy: 1e-9)
+    }
+
+    func testPresetDurationsAreOrderedForPerceivedSpeed() {
+        XCTAssertTrue(AnimationCurve.focus.isAnimated)
+        XCTAssertTrue(AnimationCurve.reorder.isAnimated)
+        XCTAssertTrue(AnimationCurve.update.isAnimated)
+        XCTAssertTrue(AnimationCurve.entry.isAnimated)
+        XCTAssertLessThan(AnimationCurve.focus.duration, AnimationCurve.reorder.duration)
+    }
+}

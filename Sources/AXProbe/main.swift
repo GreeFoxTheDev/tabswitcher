@@ -199,7 +199,7 @@ final class RestoreWait {
 var currentLayoutWait: LayoutWait?
 var currentRestoreWait: RestoreWait?
 
-driver.onLayoutFinished = { _, layoutFailures in
+driver.onLayoutFinished = { _, layoutFailures, _ in
     guard let wait = currentLayoutWait else { return }
     wait.failures = layoutFailures
     wait.done = true
@@ -261,7 +261,9 @@ func layout(
         geometry: display.geometry,
         placements: placement.placements,
         windows: driverWindows,
-        focus: focusWindow
+        focus: focusWindow,
+        animation: .reorder,
+        displayRefreshRate: Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
     )
 
     let wait = LayoutWait()

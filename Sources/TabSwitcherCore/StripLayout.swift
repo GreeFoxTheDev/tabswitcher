@@ -22,6 +22,25 @@ public struct StripLayout: Equatable, Sendable {
     public let placements: [WindowPlacement]
 }
 
+/// Geometry for a packed strip whose members have individual widths.
+///
+/// Every window is laid out edge-to-edge in order using its actual width, so
+/// there are no gaps between neighbours even when an app clamps a window to a
+/// size smaller or larger than half the display. The active window is centered
+/// when the strip is wider than the viewport; the scroll offset clamps at both
+/// ends so no blank space is exposed.
+public struct PackedStripLayout: Equatable, Sendable {
+    public let activeIndex: Int
+    public let offset: CGFloat
+    public let placements: [WindowPlacement]
+
+    public init(activeIndex: Int, offset: CGFloat, placements: [WindowPlacement]) {
+        self.activeIndex = activeIndex
+        self.offset = offset
+        self.placements = placements
+    }
+}
+
 /// Pure geometry for the horizontal strip.
 ///
 /// Window width is one slot (`usableWidth / 2`), exactly half of the viewport.
@@ -78,19 +97,87 @@ public enum StripLayoutEngine {
         )
     }
 
+    /// Builds a packed layout from each window's actual width.
+    ///
+    /// Visible placements carry the exact left edge of the window (not a
+    /// uniform slot); call `targetFrame(for:actualSize:display:slotWidth:)`
+    /// with `slotWidth == actualSize.width` so the frame starts exactly there.
+    /// - Parameter anchoredActiveX: When non-nil, the active window's left
+    ///   edge is pinned to this global x coordinate instead of being centered.
+    ///   Mouse resizing uses this so the window stays under the cursor while
+    ///   neighbours reflow around it.
+    public static func makePackedLayout(
+        display: DisplayGeometry,
+        widths: [CGFloat],
+        activeIndex: Int,
+        anchoredActiveX: CGFloat? = nil
+    ) -> PackedStripLayout {
+        let usable = display.usableFrame
+        let sanitized = widths.map { max(0, $0) }
+        guard !sanitized.isEmpty, usable.width > 0, usable.height > 0 else {
+            return PackedStripLayout(activeIndex: 0, offset: 0, placements: [])
+        }
+
+        let count = sanitized.count
+        let index = min(max(activeIndex, 0), count - 1)
+        let activeStart = sanitized[0..<index].reduce(0, +)
+        let activeWidth = sanitized[index]
+        let epsilon: CGFloat = 0.0001
+        var xs: [CGFloat] = []
+        xs.reserveCapacity(count)
+        var offset: CGFloat
+
+        if let anchoredActiveX {
+            let activeX = anchoredActiveX
+            let stripStartX = activeX - activeStart
+            offset = usable.minX - stripStartX
+            var cursor: CGFloat = 0
+            for width in sanitized {
+                xs.append(stripStartX + cursor)
+                cursor += width
+            }
+        } else {
+            let totalWidth = sanitized.reduce(0, +)
+            let maxOffset = max(0, totalWidth - usable.width)
+            let desiredOffset = activeStart + activeWidth / 2 - usable.width / 2
+            offset = min(max(desiredOffset, 0), maxOffset)
+            var cursor: CGFloat = 0
+            for width in sanitized {
+                xs.append(usable.minX + cursor - offset)
+                cursor += width
+            }
+        }
+
+        var placements: [WindowPlacement] = []
+        placements.reserveCapacity(count)
+        for (x, width) in zip(xs, sanitized) {
+            if width <= epsilon || x + width <= usable.minX + epsilon {
+                placements.append(.parkedLeft)
+            } else if x >= usable.maxX - epsilon {
+                placements.append(.parkedRight)
+            } else {
+                placements.append(.visible(slotX: x))
+            }
+        }
+
+        return PackedStripLayout(activeIndex: index, offset: offset, placements: placements)
+    }
+
     /// Computes the final window frame after the app has clamped the requested
-    /// size. Windows smaller than a slot are centered in it; larger windows
-    /// overflow symmetrically. Parked windows are vertically centered and
-    /// leave only `display.sliver` points visible at the edge.
+    /// size. In uniform layouts windows smaller than a slot are centered in it;
+    /// larger windows overflow symmetrically. Pass a custom `slotWidth` for
+    /// packed layouts, where it is the window's own layout width. Parked windows
+    /// are vertically centered and leave only `display.sliver` points visible.
     public static func targetFrame(
         for placement: WindowPlacement,
         actualSize: CGSize,
-        display: DisplayGeometry
+        display: DisplayGeometry,
+        slotWidth customSlotWidth: CGFloat? = nil
     ) -> CGRect {
         let usable = display.usableFrame
         let width = max(0, actualSize.width)
         let height = max(0, actualSize.height)
-        let slotWidth = usable.width / 2
+        let slotWidth = customSlotWidth ?? (usable.width / 2)
         let centeredY = usable.minY + (usable.height - height) / 2
 
         switch placement {

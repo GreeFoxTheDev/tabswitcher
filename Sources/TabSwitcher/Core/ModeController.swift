@@ -16,9 +16,11 @@ struct ManagedWindow {
 
 struct HUDItem: Identifiable {
     let id: String
+    let windowID: WindowID
     let pid: pid_t
     let appName: String
     let title: String
+    let isActive: Bool
 }
 
 /// Owns management-mode state and coordinates scanning, ordering and the
@@ -34,10 +36,25 @@ final class ModeController {
     private(set) var sessionScreen: NSScreen?
     private(set) var lastStatusMessage: String?
 
+    /// Set by the app from the "Animate transitions" preference. When false
+    /// (or when Reduce Motion is enabled) all layouts are instant.
+    var animationsEnabled = true
+    /// Set by the app from the "Animate resizing" preference. When false (or
+    /// when Reduce Motion is enabled) size changes snap immediately.
+    var resizeAnimationsEnabled = true
+
     /// Called whenever mode state, window metadata, order or status changes.
     var onStateChanged: (() -> Void)?
     /// Called when Option+Z is pressed without Accessibility permission.
     var onPermissionRequired: (() -> Void)?
+
+    /// Per-window widths for the current session. Initialized to half the
+    /// usable width and changed for the active window by the resize shortcuts.
+    private var windowWidths: [WindowID: CGFloat] = [:]
+    /// Size limits learned from an app clamping a requested resize. They stop
+    /// repeated resize presses from animating into the limit and snapping back.
+    private var effectiveMinWidths: [WindowID: CGFloat] = [:]
+    private var effectiveMaxWidths: [WindowID: CGFloat] = [:]
 
     var statusText: String {
         if isEntering { return "Scanning windows…" }
@@ -51,13 +68,16 @@ final class ModeController {
     var hudItems: [HUDItem] {
         guard isActive else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let activeID = order.activeID
         return order.ids.compactMap { id in
             guard let window = byID[id] else { return nil }
             return HUDItem(
                 id: id.description,
+                windowID: id,
                 pid: window.pid,
                 appName: window.appName,
-                title: window.title
+                title: window.title,
+                isActive: id == activeID
             )
         }
     }
@@ -65,7 +85,7 @@ final class ModeController {
     // MARK: Private state
 
     private struct Snapshot {
-        let savedWindows: [SavedWindowState]
+        var savedWindows: [SavedWindowState]
         let focus: RestoreFocus
     }
 
@@ -80,6 +100,11 @@ final class ModeController {
     private var scanTimer: Timer?
     private var scanInFlight = false
     private var activeScanToken: UUID?
+    private var resizeMonitorTimer: Timer?
+    private var resizeCheckInFlight = false
+    /// Ignore observed size changes (our own animated resize/normalization
+    /// frames) until this time. Mouse drags are adopted only after it passes.
+    private var ignoreObservedResizeUntil = Date.distantPast
     private var ignoreObservedFocusUntil = Date.distantPast
     /// Number of consecutive scans in which a window was not observed. A
     /// window is removed only after two misses so one transient AX timeout
@@ -87,8 +112,8 @@ final class ModeController {
     private var missingScanCounts: [WindowID: Int] = [:]
 
     init() {
-        driver.onLayoutFinished = { [weak self] revision, failures in
-            self?.layoutFinished(revision: revision, failures: failures)
+        driver.onLayoutFinished = { [weak self] revision, failures, sizes in
+            self?.layoutFinished(revision: revision, failures: failures, sizes: sizes)
         }
         driver.onRestoreFinished = { [weak self] summary in
             self?.restoreFinished(summary)
@@ -111,7 +136,7 @@ final class ModeController {
         order.focusLeft()
         guard order.activeID != previous else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, animation: .focus)
     }
 
     func focusRight() {
@@ -120,19 +145,61 @@ final class ModeController {
         order.focusRight()
         guard order.activeID != previous else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, animation: .focus)
     }
 
     func moveLeft() {
         guard isActive, order.moveActiveLeft() else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, animation: .reorder)
     }
 
     func moveRight() {
         guard isActive, order.moveActiveRight() else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, animation: .reorder)
+    }
+
+    /// Focuses a specific managed window, used by clicking a HUD tab.
+    func focusWindow(_ id: WindowID) {
+        guard isActive, order.ids.contains(id), order.activeID != id else { return }
+        order.select(id)
+        syncWindowsWithOrder()
+        submitLayout(focus: true, animation: .focus)
+    }
+
+    /// Option+Shift+=: widen the active window. Neighbours keep their sizes and
+    /// the packed group shifts outward around the centered active window.
+    func growActiveWindow() {
+        resizeActiveWindow(by: 1)
+    }
+
+    /// Option+Shift+-: narrow the active window.
+    func shrinkActiveWindow() {
+        resizeActiveWindow(by: -1)
+    }
+
+    private func resizeActiveWindow(by direction: Int) {
+        guard isActive, let geometry, let activeID = order.activeID else { return }
+        let usable = geometry.usableFrame
+        let step = max(48, (usable.width * 0.05).rounded())
+        let baseMin = min(usable.width, max(160, (usable.width * 0.15).rounded()))
+        let baseMax = max(baseMin, usable.width)
+        let current = windowWidths[activeID] ?? (usable.width / 2)
+        let minWidth = min(max(baseMin, effectiveMinWidths[activeID] ?? baseMin), baseMax)
+        let maxWidth = max(current, min(baseMax, effectiveMaxWidths[activeID] ?? baseMax))
+        // Never push a window up just because it is already narrower than the
+        // keyboard minimum (for example after a mouse resize below it).
+        let lowerBound = min(current, minWidth)
+        let updated = min(max(current + CGFloat(direction) * step, lowerBound), maxWidth)
+        guard abs(updated - current) > 0.5 else { return }
+        windowWidths[activeID] = updated
+        submitLayout(
+            focus: true,
+            animation: .resize,
+            usesResizeAnimation: true,
+            guardResize: true
+        )
     }
 
     // MARK: Entering
@@ -218,6 +285,9 @@ final class ModeController {
             )
         }
         order = StripOrder(ids: ids, activeID: activeID)
+        windowWidths = Dictionary(
+            uniqueKeysWithValues: ids.map { ($0, display.geometry.usableFrame.width / 2) }
+        )
         geometry = display.geometry
         sessionScreen = display.screen
         sessionID = UUID()
@@ -236,25 +306,40 @@ final class ModeController {
         isActive = true
         lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
         startScanTimer()
-        submitLayout(focus: true)
+        startResizeMonitor()
+        submitLayout(focus: true, animation: .entry, guardResize: true)
     }
 
     // MARK: Leaving
 
-    /// Option+Z while managing: keep the new arrangement and selected window.
+    /// Option+Z while managing: put every window back at the frame it had
+    /// before entering management mode, while keeping the window selected in
+    /// the carousel focused. (Escape restores the same frames but returns
+    /// focus to whatever was focused before entering.)
     private func exitKeep() {
         guard isActive else { return }
         stopScanTimer()
 
-        let request = makeLayoutRequest(focus: true)
-        if let request {
-            driver.submitLayout(request)
+        let saved = snapshot?.savedWindows ?? []
+        let activeID = order.activeID
+        let active = windows.first { $0.id == activeID }
+        let activeApp = active.flatMap {
+            NSRunningApplication(processIdentifier: $0.pid)
         }
+        let focus = RestoreFocus(
+            windowID: activeID,
+            focusedAX: active?.axElement,
+            frontmostPID: active?.pid,
+            frontmostBundleIdentifier: activeApp?.bundleIdentifier
+        )
+        revision &+= 1
+        let request = RestoreRequest(revision: revision, savedWindows: saved, focus: focus)
 
         isActive = false
         snapshot = nil
         clearSessionState()
-        lastStatusMessage = "Layout kept."
+        lastStatusMessage = "Restoring windows to their previous positions…"
+        driver.submitRestore(request)
         onStateChanged?()
     }
 
@@ -344,6 +429,9 @@ final class ModeController {
         sessionScreen = nil
         ignoreObservedFocusUntil = .distantPast
         missingScanCounts.removeAll()
+        windowWidths.removeAll()
+        effectiveMinWidths.removeAll()
+        effectiveMaxWidths.removeAll()
     }
 
     // MARK: Periodic scan
@@ -362,6 +450,63 @@ final class ModeController {
         scanTimer = nil
         activeScanToken = nil
         scanInFlight = false
+        stopResizeMonitor()
+    }
+
+    /// Fast polling of just the active window's frame lets mouse-drag resizing
+    /// reflow neighbours promptly between the 300 ms full scans.
+    private func startResizeMonitor() {
+        stopResizeMonitor()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            self?.pollActiveWindowSize()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        resizeMonitorTimer = timer
+    }
+
+    private func stopResizeMonitor() {
+        resizeMonitorTimer?.invalidate()
+        resizeMonitorTimer = nil
+        resizeCheckInFlight = false
+    }
+
+    private func pollActiveWindowSize() {
+        guard isActive, !isEntering, !resizeCheckInFlight,
+              Date() >= ignoreObservedResizeUntil,
+              let activeID = order.activeID,
+              let active = windows.first(where: { $0.id == activeID }),
+              let geometry else { return }
+        resizeCheckInFlight = true
+        let session = sessionID
+        let element = active.axElement
+        let usable = geometry.usableFrame
+        scannerQueue.async { [weak self] in
+            let frame = WindowGeometryProbe.frame(of: element)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.resizeCheckInFlight = false
+                guard self.isActive, self.sessionID == session,
+                      self.order.activeID == activeID,
+                      Date() >= self.ignoreObservedResizeUntil,
+                      let frame else { return }
+                let observedWidth = min(max(frame.width, 80), usable.width)
+                let known = self.windowWidths[activeID] ?? (usable.width / 2)
+                guard abs(observedWidth - known) > 1.5 else { return }
+                self.windowWidths[activeID] = observedWidth
+                if let index = self.windows.firstIndex(where: { $0.id == activeID }) {
+                    self.windows[index].frame = frame
+                }
+                // Pin the active window's left edge where the user dragged it
+                // so the layout never yanks the resize handle under the cursor.
+                self.submitLayout(
+                    focus: false,
+                    animation: .resize,
+                    usesResizeAnimation: true,
+                    guardResize: false,
+                    anchoredActiveX: frame.minX
+                )
+            }
+        }
     }
 
     private func scheduleScan() {
@@ -398,6 +543,24 @@ final class ModeController {
 
         let scanByID = Dictionary(uniqueKeysWithValues: result.windows.map { ($0.id, $0) })
         let currentByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+
+        // Adopt sizes changed outside our own animations (mouse dragging an
+        // edge). The fast active-window monitor catches most drags; this also
+        // covers non-active windows and any event the monitor missed.
+        // The active window is handled by the 30 Hz frame poll instead: a full
+        // scan can straddle a fast mouse drag and report an older width.
+        var resizeAdopted = false
+        let anchoredResizeX: CGFloat? = nil
+        if Date() >= ignoreObservedResizeUntil, let usable = geometry?.usableFrame {
+            for info in result.windows where info.id != order.activeID {
+                guard let known = windowWidths[info.id], known > 0 else { continue }
+                let observedWidth = min(max(info.frame.width, 80), usable.width)
+                if abs(observedWidth - known) > 2.0 {
+                    windowWidths[info.id] = observedWidth
+                    resizeAdopted = true
+                }
+            }
+        }
 
         // Confirm disappearance over two consecutive scans. Core Graphics can
         // briefly omit a window and an app can briefly time out on AX; neither
@@ -450,6 +613,20 @@ final class ModeController {
                 order.insert(info.id, rightOf: anchor, selectNew: selectNew)
                 anchor = info.id
                 structureChanged = true
+                // Windows opened during management mode also get a home frame
+                // (their position before the strip moved them), so exiting
+                // puts every managed window back where it belongs.
+                if snapshot != nil,
+                   snapshot?.savedWindows.contains(where: { $0.id == info.id }) == false {
+                    snapshot?.savedWindows.append(
+                        SavedWindowState(
+                            id: info.id,
+                            pid: info.pid,
+                            axElement: info.axElement,
+                            frame: info.frame
+                        )
+                    )
+                }
             }
         }
 
@@ -484,9 +661,28 @@ final class ModeController {
 
         windows = rebuilt
 
-        if structureChanged {
-            lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
-            submitLayout(focus: shouldFocus)
+        // Window widths follow window identity: keep resized widths for
+        // surviving windows, initialize new ones, and forget removed ones.
+        let defaultWidth = max(0, (geometry?.usableFrame.width ?? 0) / 2)
+        let validIDs = Set(order.ids)
+        windowWidths = windowWidths.filter { validIDs.contains($0.key) }
+        effectiveMinWidths = effectiveMinWidths.filter { validIDs.contains($0.key) }
+        effectiveMaxWidths = effectiveMaxWidths.filter { validIDs.contains($0.key) }
+        for info in added where windowWidths[info.id] == nil {
+            windowWidths[info.id] = defaultWidth
+        }
+
+        if structureChanged || resizeAdopted {
+            if structureChanged {
+                lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
+            }
+            submitLayout(
+                focus: structureChanged ? shouldFocus : false,
+                animation: resizeAdopted ? .resize : .update,
+                usesResizeAnimation: resizeAdopted,
+                guardResize: !resizeAdopted,
+                anchoredActiveX: anchoredResizeX
+            )
         } else {
             // Metadata (titles, frames) may have changed even when order did not.
             onStateChanged?()
@@ -500,26 +696,63 @@ final class ModeController {
         windows = order.ids.compactMap { byID[$0] }
     }
 
-    private func submitLayout(focus: Bool) {
-        guard let request = makeLayoutRequest(focus: focus) else { return }
+    private func submitLayout(
+        focus: Bool,
+        animation: AnimationCurve,
+        usesResizeAnimation: Bool = false,
+        guardResize: Bool = false,
+        anchoredActiveX: CGFloat? = nil
+    ) {
+        let resolved = usesResizeAnimation
+            ? resolvedResizeAnimation(animation)
+            : resolvedAnimation(animation)
+        if guardResize {
+            ignoreObservedResizeUntil = Date().addingTimeInterval(resolved.duration + 0.5)
+        }
+        guard let request = makeLayoutRequest(
+            focus: focus,
+            animation: resolved,
+            anchoredActiveX: anchoredActiveX,
+            animatesWindowResize: usesResizeAnimation
+        ) else {
+            return
+        }
         driver.submitLayout(request)
         onStateChanged?()
     }
 
+    /// Returns the requested curve unless animations are disabled or the user
+    /// asked macOS to reduce motion, in which case the layout is instant.
+    private func resolvedAnimation(_ preset: AnimationCurve) -> AnimationCurve {
+        guard animationsEnabled else { return .instant }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .instant }
+        return preset
+    }
+
+    /// Resize animation also requires the "Animate window resizing" preference.
+    private func resolvedResizeAnimation(_ preset: AnimationCurve) -> AnimationCurve {
+        guard animationsEnabled, resizeAnimationsEnabled else { return .instant }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .instant }
+        return preset
+    }
+
     /// Builds the latest layout request and advances the revision, which makes
     /// any scan that started earlier stale.
-    private func makeLayoutRequest(focus: Bool) -> DriverRequest? {
+    private func makeLayoutRequest(
+        focus: Bool,
+        animation: AnimationCurve,
+        anchoredActiveX: CGFloat?,
+        animatesWindowResize: Bool
+    ) -> DriverRequest? {
         guard let geometry, let activeID = order.activeID,
               let active = windows.first(where: { $0.id == activeID }) else {
             return nil
         }
 
         revision &+= 1
-        let layout = StripLayoutEngine.makeLayout(
-            display: geometry,
-            count: windows.count,
-            activeIndex: order.activeIndex ?? 0
-        )
+        let activeIndex = order.activeIndex ?? 0
+        let defaultWidth = max(0, geometry.usableFrame.width / 2)
+        let widths = windows.map { windowWidths[$0.id] ?? defaultWidth }
 
         let driverWindows = windows.map {
             DriverWindow(id: $0.id, pid: $0.pid, axElement: $0.axElement, knownFrame: $0.frame)
@@ -539,24 +772,47 @@ final class ModeController {
             ignoreObservedFocusUntil = Date().addingTimeInterval(1.0)
         }
 
+        let refreshRate = Double(sessionScreen?.maximumFramesPerSecond ?? 60)
         return DriverRequest(
             revision: revision,
             sessionID: sessionID,
             geometry: geometry,
-            placements: layout.placements,
+            placements: [],
             windows: driverWindows,
-            focus: focusWindow
+            focus: focusWindow,
+            animation: animation,
+            displayRefreshRate: refreshRate,
+            packedActiveIndex: activeIndex,
+            windowWidths: widths,
+            anchoredActiveX: anchoredActiveX,
+            animatesWindowResize: animatesWindowResize
         )
     }
 
     // MARK: Driver callbacks
 
-    private func layoutFinished(revision: UInt64, failures: [DriverFailure]) {
+    private func layoutFinished(
+        revision: UInt64,
+        failures: [DriverFailure],
+        sizes: [WindowID: CGSize]
+    ) {
         if !AXIsProcessTrusted() && isActive {
             abortForPermissionLoss()
             return
         }
-        guard isActive, revision == self.revision, !failures.isEmpty else { return }
+        guard isActive, revision == self.revision else { return }
+        // Adopt the size the app actually accepted so the next resize step and
+        // packed layout start from reality rather than from a clamped request.
+        for (id, size) in sizes where windowWidths[id] != nil {
+            let requested = windowWidths[id] ?? size.width
+            if size.width > requested + 0.5 {
+                effectiveMinWidths[id] = max(effectiveMinWidths[id] ?? 0, size.width)
+            } else if size.width < requested - 0.5 {
+                effectiveMaxWidths[id] = min(effectiveMaxWidths[id] ?? .greatestFiniteMagnitude, size.width)
+            }
+            windowWidths[id] = size.width
+        }
+        guard !failures.isEmpty else { return }
         lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s") — \(failures[0].message)"
         onStateChanged?()
     }

@@ -8,6 +8,8 @@ enum HotKeyAction: UInt32, CaseIterable {
     case moveLeft = 4
     case moveRight = 5
     case cancel = 6
+    case growWindow = 7
+    case shrinkWindow = 8
 
     var isManagementOnly: Bool {
         self != .toggleMode
@@ -125,6 +127,8 @@ final class HotKeyManager {
         case .toggleMode: return resolution.keycodes["z"]
         case .focusLeft, .moveLeft: return resolution.keycodes["h"]
         case .focusRight, .moveRight: return resolution.keycodes["l"]
+        case .growWindow: return resolution.keycodes["="]
+        case .shrinkWindow: return resolution.keycodes["-"]
         case .cancel: return escapeKeyCode
         }
     }
@@ -135,7 +139,7 @@ final class HotKeyManager {
         switch action {
         case .toggleMode, .focusLeft, .focusRight:
             return option
-        case .moveLeft, .moveRight:
+        case .moveLeft, .moveRight, .growWindow, .shrinkWindow:
             return option | shift
         case .cancel:
             return 0

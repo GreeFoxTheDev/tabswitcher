@@ -9,6 +9,8 @@ final class OnboardingState: ObservableObject {
 struct OnboardingView: View {
     @ObservedObject var permissions: PermissionManager
     @ObservedObject var state: OnboardingState
+    @ObservedObject var preferences: Preferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trusted: Bool { permissions.isTrusted }
 
@@ -41,6 +43,60 @@ struct OnboardingView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Animate window transitions", isOn: $preferences.animationsEnabled)
+                        .toggleStyle(.switch)
+                    Text("Windows slide smoothly when focusing, reordering, or when windows are added or removed. Cancelling with Esc is always instant.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Toggle("Animate window resizing", isOn: $preferences.resizeAnimationsEnabled)
+                        .toggleStyle(.switch)
+                    Text("Windows and their neighbours resize and shift smoothly when using ⌥⇧= / ⌥⇧- or dragging a window edge with the mouse.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if reduceMotion {
+                        Label("Reduce Motion is enabled in macOS, so transitions and resizing will stay instant until it is turned off.", systemImage: "figure.walk.motion")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Divider()
+
+                    Toggle("Show window HUD", isOn: $preferences.showHUD)
+                        .toggleStyle(.switch)
+                    Text("Shows an optional click-through panel listing the windows in strip order while managing. Swipe left or right on it with two fingers to switch windows, or click a tab. No overlay is ever drawn over the windows themselves.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("When the Dock is active:")
+                            .font(.callout)
+                            .fontWeight(.medium)
+                        Picker("When the Dock is active", selection: $preferences.hudDockBehavior) {
+                            ForEach(HUDDockBehavior.allCases) { behavior in
+                                Text(behavior.title).tag(behavior)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.radioGroup)
+                        Text("Applies while the Dock is visible or slides into view, including an auto-hidden Dock.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             GroupBox {
@@ -95,10 +151,12 @@ struct OnboardingView: View {
                     .font(.headline)
 
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
-                    shortcutRow("⌥ Z", "Enter or exit management mode (keeps the new arrangement)")
+                    shortcutRow("⌥ Z", "Enter management mode; exit restores every window to its previous position and keeps the selected window focused")
                     shortcutRow("⌥ H  /  ⌥ L", "Focus the window to the left / right (wraps at the ends)")
                     shortcutRow("⌥ ⇧ H  /  ⌥ ⇧ L", "Move the focused window left / right (stops at the ends)")
-                    shortcutRow("Esc", "Cancel management mode and restore the previous layout and focus")
+                    shortcutRow("⌥ ⇧ =  /  ⌥ ⇧ -", "Widen / narrow the focused window; neighbours keep their sizes and shift around it")
+                    shortcutRow("Mouse drag", "Drag a managed window's edge to resize it; neighbours reflow around it")
+                    shortcutRow("Esc", "Cancel management mode, restore the previous window positions and return focus to the previously focused window")
                 }
                 .font(.callout)
 
@@ -165,10 +223,10 @@ final class OnboardingWindowController {
     private let permissions: PermissionManager
     private let window: NSWindow
 
-    init(permissions: PermissionManager) {
+    init(permissions: PermissionManager, preferences: Preferences) {
         self.permissions = permissions
 
-        let content = OnboardingView(permissions: permissions, state: state)
+        let content = OnboardingView(permissions: permissions, state: state, preferences: preferences)
         let hostingView = NSHostingView(rootView: content)
 
         let window = NSWindow(
@@ -177,7 +235,7 @@ final class OnboardingWindowController {
             backing: .buffered,
             defer: false
         )
-        window.title = "TabSwitcher Setup"
+        window.title = "TabSwitcher"
         window.contentView = hostingView
         window.isReleasedWhenClosed = false
         window.center()
@@ -191,9 +249,11 @@ final class OnboardingWindowController {
 
     func show(notice: String? = nil) {
         state.notice = notice
-        window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        // Also bring the window forward when the app is an accessory process
+        // reopened from Spotlight/Finder while another app is frontmost.
+        window.orderFrontRegardless()
     }
 
     func setLayoutDescription(_ text: String) {

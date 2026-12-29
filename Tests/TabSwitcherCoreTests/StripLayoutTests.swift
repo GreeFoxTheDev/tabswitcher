@@ -123,4 +123,133 @@ final class StripLayoutTests: XCTestCase {
         XCTAssertEqual(layout.placements[2], .visible(slotX: -480))
         XCTAssertEqual(layout.placements[3], .parkedRight)
     }
+
+    // MARK: Packed (variable-width) layout
+
+    func testPackedUniformWidthsMatchClassicLayout() {
+        let classic = StripLayoutEngine.makeLayout(display: display, count: 6, activeIndex: 2)
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: Array(repeating: 720, count: 6),
+            activeIndex: 2
+        )
+        XCTAssertEqual(packed.activeIndex, classic.activeIndex)
+        XCTAssertEqual(packed.offset, classic.offset, accuracy: 0.001)
+        XCTAssertEqual(packed.placements, classic.placements)
+    }
+
+    func testPackedNarrowerWindowsAreFlushWithoutGaps() {
+        let widths: [CGFloat] = [500, 500, 500]
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: widths,
+            activeIndex: 1
+        )
+        XCTAssertEqual(packed.offset, 30, accuracy: 0.001)
+        guard case .visible(let x0) = packed.placements[0],
+              case .visible(let x1) = packed.placements[1],
+              case .visible(let x2) = packed.placements[2] else {
+            return XCTFail("Expected all three packed windows to be visible")
+        }
+        XCTAssertEqual(x0 + widths[0], x1, accuracy: 0.001)
+        XCTAssertEqual(x1 + widths[1], x2, accuracy: 0.001)
+        XCTAssertEqual(x1 + widths[1] / 2, display.usableFrame.midX, accuracy: 0.001)
+    }
+
+    func testPackedActiveResizeMovesNeighborsOutwardWithoutShrinkingThem() {
+        let base = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [720, 720, 720],
+            activeIndex: 1
+        )
+        let resized = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [720, 900, 720],
+            activeIndex: 1
+        )
+        guard case .visible(let bx0) = base.placements[0],
+              case .visible(let bx1) = base.placements[1],
+              case .visible(let bx2) = base.placements[2],
+              case .visible(let rx0) = resized.placements[0],
+              case .visible(let rx1) = resized.placements[1],
+              case .visible(let rx2) = resized.placements[2] else {
+            return XCTFail("Expected all packed windows to be visible")
+        }
+        // Active (900 wide) stays centered; left/right neighbours move 90 pt outward.
+        XCTAssertEqual(rx1 + 450, display.usableFrame.midX, accuracy: 0.001)
+        XCTAssertEqual(rx0, bx0 - 90, accuracy: 0.001)
+        XCTAssertEqual(rx2, bx2 + 90, accuracy: 0.001)
+        // Neighbours keep their widths and remain flush with the active window.
+        XCTAssertEqual(rx0 + 720, rx1, accuracy: 0.001)
+        XCTAssertEqual(rx1 + 900, rx2, accuracy: 0.001)
+        XCTAssertEqual(rx1, bx1 - 90, accuracy: 0.001)
+    }
+
+    func testPackedEndpointClampsAtLeftEdge() {
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [900, 720, 720],
+            activeIndex: 0
+        )
+        XCTAssertEqual(packed.offset, 0)
+        XCTAssertEqual(packed.placements[0], .visible(slotX: 0))
+        XCTAssertEqual(packed.placements[1], .visible(slotX: 900))
+        XCTAssertEqual(packed.placements[2], .parkedRight)
+    }
+
+    func testPackedTargetFrameUsesExactPackedOrigin() {
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [500, 500, 500],
+            activeIndex: 1
+        )
+        guard case .visible(let slotX) = packed.placements[1] else {
+            return XCTFail("Active window should be visible")
+        }
+        let frame = StripLayoutEngine.targetFrame(
+            for: packed.placements[1],
+            actualSize: CGSize(width: 500, height: 800),
+            display: display,
+            slotWidth: 500
+        )
+        XCTAssertEqual(frame, CGRect(x: slotX, y: 25, width: 500, height: 800))
+    }
+
+    func testAnchoredPackedLayoutKeepsActiveOriginAndNeighboursFlush() {
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [720, 760, 720],
+            activeIndex: 1,
+            anchoredActiveX: 100
+        )
+        // Active left edge stays where the mouse left it instead of centering.
+        XCTAssertEqual(packed.placements[1], .visible(slotX: 100))
+        // Left neighbour stays flush against the active window.
+        guard case .visible(let leftX) = packed.placements[0] else {
+            return XCTFail("Left neighbour should be partially visible")
+        }
+        XCTAssertEqual(leftX + 720, 100, accuracy: 0.001)
+        // Right neighbour starts exactly where the active window ends.
+        XCTAssertEqual(packed.placements[2], .visible(slotX: 860))
+    }
+
+    func testAnchoredPackedLayoutAtRightEdgeStaysOnScreen() {
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: [720, 720, 792],
+            activeIndex: 2,
+            anchoredActiveX: 648
+        )
+        guard case .visible(let activeX) = packed.placements[2] else {
+            return XCTFail("Active window should be visible")
+        }
+        XCTAssertEqual(activeX, 648, accuracy: 0.001)
+        XCTAssertEqual(activeX + 792, display.usableFrame.maxX, accuracy: 0.001)
+        // The immediate left neighbour is still flush; the far-left one is parked.
+        guard case .visible(let leftX) = packed.placements[1] else {
+            return XCTFail("Middle window should be visible")
+        }
+        XCTAssertEqual(leftX + 720, 648, accuracy: 0.001)
+        XCTAssertEqual(packed.placements[0], .parkedLeft)
+    }
 }

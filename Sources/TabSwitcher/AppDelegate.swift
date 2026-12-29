@@ -11,16 +11,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboarding: OnboardingWindowController!
     private var statusBar: StatusBarController!
 
-    private var showHUD = false
+    private let preferences = Preferences()
     private var lastToggleTime: TimeInterval = 0
 
     // MARK: Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        showHUD = UserDefaults.standard.bool(forKey: "showHUD")
+        modeController.animationsEnabled = preferences.animationsEnabled
+        modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
+        preferences.onChange = { [weak self] in
+            self?.preferencesChanged()
+        }
 
         hud = HUDController()
-        onboarding = OnboardingWindowController(permissions: permissions)
+        hud.onSelectWindow = { [weak self] windowID in
+            self?.modeController.focusWindow(windowID)
+        }
+        hud.onSwipe = { [weak self] direction in
+            guard let self, self.modeController.isActive else { return }
+            switch direction {
+            case .left:
+                self.modeController.focusRight()
+            case .right:
+                self.modeController.focusLeft()
+            }
+        }
+        onboarding = OnboardingWindowController(permissions: permissions, preferences: preferences)
 
         hotKeys = HotKeyManager()
         hotKeys.onAction = { [weak self] action in
@@ -40,7 +56,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showOnboarding(notice: nil)
         }
         statusBar.onToggleHUD = { [weak self] in
-            self?.toggleHUD()
+            self?.preferences.showHUD.toggle()
+        }
+        statusBar.onToggleAnimations = { [weak self] in
+            self?.preferences.animationsEnabled.toggle()
+        }
+        statusBar.onToggleResizeAnimations = { [weak self] in
+            self?.preferences.resizeAnimationsEnabled.toggle()
         }
         statusBar.onQuit = {
             NSApp.terminate(nil)
@@ -66,8 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let trusted = permissions.refresh()
         refreshUI()
 
+        onboarding.show()
         if !trusted {
-            onboarding.show()
             // Registers the app in the Accessibility list and shows macOS's
             // standard explanation. The user still has to flip the switch in
             // System Settings.
@@ -82,6 +104,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    /// Opening the app while it is already running (Spotlight, Finder, `open`)
+    /// brings the setup/options window to the front instead of doing nothing.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // If management mode is active, close the settings request silently so
+        // the strip is not covered; the menu-bar item still opens it.
+        if modeController.isActive || modeController.isEntering {
+            return false
+        }
+        showOnboarding(notice: nil)
+        return false
     }
 
     // MARK: Hotkeys
@@ -110,6 +144,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .moveRight:
             guard ensureTrustedForManagementAction() else { return }
             modeController.moveRight()
+
+        case .growWindow:
+            guard ensureTrustedForManagementAction() else { return }
+            modeController.growActiveWindow()
+
+        case .shrinkWindow:
+            guard ensureTrustedForManagementAction() else { return }
+            modeController.shrinkActiveWindow()
 
         case .cancel:
             guard ensureTrustedForManagementAction() else { return }
@@ -190,9 +232,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshUI()
     }
 
-    private func toggleHUD() {
-        showHUD.toggle()
-        UserDefaults.standard.set(showHUD, forKey: "showHUD")
+    private func preferencesChanged() {
+        modeController.animationsEnabled = preferences.animationsEnabled
+        modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
         refreshUI()
     }
 
@@ -214,6 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .focusRight: return "⌥L"
                 case .moveLeft: return "⌥⇧H"
                 case .moveRight: return "⌥⇧L"
+                case .growWindow: return "⌥⇧="
+                case .shrinkWindow: return "⌥⇧-"
                 case .cancel: return "Esc"
                 }
             }.joined(separator: ", ")
@@ -229,15 +273,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBar.update(
             statusText: modeController.statusText,
             modeActive: modeController.isActive,
-            showHUD: showHUD
+            showHUD: preferences.showHUD,
+            animationsEnabled: preferences.animationsEnabled,
+            resizeAnimationsEnabled: preferences.resizeAnimationsEnabled
         )
 
         // Management-only hotkeys (H/L, Shift+H/L, Escape) are registered
         // only while management mode is active.
         hotKeys?.setManagementEnabled(modeController.isActive)
 
-        if showHUD, modeController.isActive {
-            hud.update(items: modeController.hudItems, screen: modeController.sessionScreen)
+        if preferences.showHUD, modeController.isActive {
+            hud.update(
+                items: modeController.hudItems,
+                screen: modeController.sessionScreen,
+                dockBehavior: preferences.hudDockBehavior
+            )
         } else {
             hud.hide()
         }

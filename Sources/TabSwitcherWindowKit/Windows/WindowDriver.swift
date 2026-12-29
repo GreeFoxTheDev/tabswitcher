@@ -25,6 +25,27 @@ public struct DriverRequest {
     public let placements: [WindowPlacement]
     public let windows: [DriverWindow]
     public let focus: DriverWindow?
+    /// Slide animation for this transition. `.instant` moves windows directly.
+    public let animation: AnimationCurve
+    /// Refresh rate of the target display; used to pace animation frames
+    /// (clamped to 60...120 Hz). Defaults to 60 Hz.
+    public let displayRefreshRate: Double
+    /// When non-nil, the driver ignores `placements` and computes a packed
+    /// variable-width layout from the windows' actual widths, centering this
+    /// active index. This is what keeps windows flush with no gaps.
+    public let packedActiveIndex: Int?
+    /// Desired window widths for a packed layout, parallel to `windows`.
+    /// Missing entries default to half the usable display width. The height is
+    /// always the usable display height.
+    public let windowWidths: [CGFloat]?
+    /// When non-nil, a packed layout pins the active window's left edge here
+    /// instead of centering it. Used while resizing with the mouse so the
+    /// window stays under the cursor.
+    public let anchoredActiveX: CGFloat?
+    /// True for keyboard/mouse resize requests. When the animation is animated,
+    /// the driver interpolates the resizing window's width alongside the
+    /// neighbouring positions instead of snapping the size first.
+    public let animatesWindowResize: Bool
 
     public init(
         revision: UInt64,
@@ -32,7 +53,13 @@ public struct DriverRequest {
         geometry: DisplayGeometry,
         placements: [WindowPlacement],
         windows: [DriverWindow],
-        focus: DriverWindow?
+        focus: DriverWindow?,
+        animation: AnimationCurve = .instant,
+        displayRefreshRate: Double = 60,
+        packedActiveIndex: Int? = nil,
+        windowWidths: [CGFloat]? = nil,
+        anchoredActiveX: CGFloat? = nil,
+        animatesWindowResize: Bool = false
     ) {
         self.revision = revision
         self.sessionID = sessionID
@@ -40,6 +67,12 @@ public struct DriverRequest {
         self.placements = placements
         self.windows = windows
         self.focus = focus
+        self.animation = animation
+        self.displayRefreshRate = displayRefreshRate
+        self.packedActiveIndex = packedActiveIndex
+        self.windowWidths = windowWidths
+        self.anchoredActiveX = anchoredActiveX
+        self.animatesWindowResize = animatesWindowResize
     }
 }
 
@@ -137,14 +170,32 @@ public final class WindowDriver {
     private var pendingLayout: DriverRequest?
     private var pendingRestore: RestoreRequest?
     private var isDraining = false
+    /// Set by `restoreImmediately` so an in-flight animation on the worker queue
+    /// yields without waiting for its full duration.
+    private var cancelCurrentAnimation = false
 
     private var currentSessionID: UUID?
     /// Actual size observed after asking the app to fill a slot. A window that
     /// clamps its size is not asked to resize again unless its size changes.
     private var normalizedSizes: [WindowID: CGSize] = [:]
+    /// Last size requested from each app. A change (for example a keyboard
+    /// resize) triggers a resize even if the observed frame still matches the
+    /// previous accepted size.
+    private var requestedSizes: [WindowID: CGSize] = [:]
+    /// Last frame size actually applied or observed for each window. Used as
+    /// the start of the next resize transition and to detect mouse resizes.
+    private var currentSizes: [WindowID: CGSize] = [:]
+    /// Last position the driver applied to each window. This lets a new layout
+    /// interrupt an in-flight slide and start from where the window actually is
+    /// instead of jumping back to a stale scan frame.
+    private var currentOrigins: [WindowID: CGPoint] = [:]
+    /// One non-blocking, latest-wins position channel per window. Separate
+    /// queues keep one slow app from stalling the animation frames of others.
+    private var positionChannels: [WindowID: WindowPositionChannel] = [:]
 
-    /// Called on the main queue after a layout request finishes.
-    public var onLayoutFinished: ((UInt64, [DriverFailure]) -> Void)?
+    /// Called on the main queue after a layout request finishes, with the
+    /// actual (app-clamped) sizes observed for the windows in that request.
+    public var onLayoutFinished: ((UInt64, [DriverFailure], [WindowID: CGSize]) -> Void)?
     /// Called on the main queue after a restore request finishes.
     public var onRestoreFinished: ((RestoreSummary) -> Void)?
 
@@ -173,11 +224,15 @@ public final class WindowDriver {
     /// Used only during application termination.
     public func restoreImmediately(_ request: RestoreRequest) -> RestoreSummary {
         lock.lock()
+        cancelCurrentAnimation = true
         pendingLayout = nil
         pendingRestore = nil
         lock.unlock()
         return queue.sync {
-            executeRestore(request)
+            lock.lock()
+            cancelCurrentAnimation = false
+            lock.unlock()
+            return executeRestore(request)
         }
     }
 
@@ -194,7 +249,7 @@ public final class WindowDriver {
         pendingRestore = nil
         lock.unlock()
         return queue.sync {
-            executeLayout(request)
+            executeLayout(request).failures
         }
     }
 
@@ -220,9 +275,9 @@ public final class WindowDriver {
 
             switch job {
             case .layout(let request):
-                let failures = executeLayout(request)
+                let result = executeLayout(request)
                 DispatchQueue.main.async { [weak self] in
-                    self?.onLayoutFinished?(request.revision, failures)
+                    self?.onLayoutFinished?(request.revision, result.failures, result.sizes)
                 }
             case .restore(let request):
                 let summary = executeRestore(request)
@@ -240,84 +295,578 @@ public final class WindowDriver {
 
     // MARK: Layout
 
-    private func executeLayout(_ request: DriverRequest) -> [DriverFailure] {
-        guard request.windows.count == request.placements.count else {
-            return [DriverFailure(windowID: nil, message: "Internal layout count mismatch")]
+    private struct LayoutPlan {
+        let window: DriverWindow
+        let channel: WindowPositionChannel
+        let startOrigin: CGPoint
+        let targetOrigin: CGPoint
+        let startSize: CGSize
+        let targetSize: CGSize
+        let animatesSize: Bool
+    }
+
+    private struct PackedAnimationContext {
+        let display: DisplayGeometry
+        let activeIndex: Int
+        let anchoredActiveX: CGFloat?
+    }
+
+    private func channel(for window: DriverWindow) -> WindowPositionChannel {
+        if let existing = positionChannels[window.id] {
+            existing.setElement(window.axElement)
+            return existing
+        }
+        let channel = WindowPositionChannel(
+            element: window.axElement,
+            label: "com.tabswitcher.position.\(window.id.pid).\(window.id.cgWindowID)"
+        )
+        positionChannels[window.id] = channel
+        return channel
+    }
+
+    /// Cancels any queued animation points and waits briefly for in-flight
+    /// writes to finish. Used before restore and before resizing a window.
+    private func shutdownPositionChannels() {
+        let all = positionChannels
+        positionChannels.removeAll()
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.3
+        for channel in all.values {
+            let remaining = max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
+            _ = channel.cancelAndWait(timeout: remaining)
+        }
+    }
+
+    private struct LayoutResult {
+        let failures: [DriverFailure]
+        let sizes: [WindowID: CGSize]
+    }
+
+    private func executeLayout(_ request: DriverRequest) -> LayoutResult {
+        let packed = request.packedActiveIndex != nil
+        if packed {
+            if let widths = request.windowWidths, widths.count != request.windows.count {
+                return LayoutResult(
+                    failures: [DriverFailure(windowID: nil, message: "Internal width count mismatch")],
+                    sizes: [:]
+                )
+            }
+        } else if request.windows.count != request.placements.count {
+            return LayoutResult(
+                failures: [DriverFailure(windowID: nil, message: "Internal layout count mismatch")],
+                sizes: [:]
+            )
         }
 
         if currentSessionID != request.sessionID {
+            shutdownPositionChannels()
             currentSessionID = request.sessionID
             normalizedSizes.removeAll()
+            requestedSizes.removeAll()
+            currentSizes.removeAll()
+            currentOrigins.removeAll()
         }
 
         var failures: [DriverFailure] = []
-        let targetSize = CGSize(
-            width: max(0, request.geometry.usableFrame.width / 2),
-            height: max(0, request.geometry.usableFrame.height)
-        )
+        let usable = request.geometry.usableFrame
+        let defaultWidth = max(0, usable.width / 2)
+        let usableHeight = max(0, usable.height)
 
+        var plans: [LayoutPlan] = []
+        plans.reserveCapacity(request.windows.count)
+        var plannedSizes: [CGSize] = []
+        plannedSizes.reserveCapacity(request.windows.count)
+        var frames: [CGRect] = []
+        frames.reserveCapacity(request.windows.count)
+        var channels: [WindowPositionChannel] = []
+        channels.reserveCapacity(request.windows.count)
+        var animatingSizeIndices = Set<Int>()
+
+        // First pass: normalize sizes and read back what each app accepted.
         for (index, window) in request.windows.enumerated() {
-            let placement = request.placements[index]
+            let windowChannel = channel(for: window)
             var frame = window.knownFrame
+            let desiredWidth: CGFloat
+            if packed, let widths = request.windowWidths, index < widths.count {
+                desiredWidth = max(0, widths[index])
+            } else {
+                desiredWidth = defaultWidth
+            }
+            let targetSize = CGSize(width: desiredWidth, height: usableHeight)
 
-            // Normalize size once per window per session, or again if the
-            // window's size changed underneath us (for example, a user resize).
+            // Adopt an externally observed size (mouse drag) when it already
+            // matches the requested target instead of writing it back.
+            if let lastNormalized = normalizedSizes[window.id],
+               !sizesApproximatelyEqual(frame.size, lastNormalized),
+               sizesApproximatelyEqual(frame.size, targetSize) {
+                normalizedSizes[window.id] = frame.size
+                requestedSizes[window.id] = CGSize(width: frame.size.width, height: usableHeight)
+                currentSizes[window.id] = frame.size
+                currentOrigins[window.id] = frame.origin
+            }
+
+            // Normalize size once per window per session, again if the window's
+            // size changed underneath us (external resize), or when the
+            // requested width changed (keyboard resize).
             let needsNormalize: Bool
-            if let lastNormalized = normalizedSizes[window.id] {
+            if let lastNormalized = normalizedSizes[window.id],
+               let lastRequested = requestedSizes[window.id] {
                 needsNormalize = !sizesApproximatelyEqual(frame.size, lastNormalized)
+                    || !sizesApproximatelyEqual(lastRequested, targetSize)
             } else {
                 needsNormalize = true
             }
 
+            let startSize = currentSizes[window.id]
+                ?? normalizedSizes[window.id]
+                ?? frame.size
+
             if needsNormalize {
-                AXBridge.setSize(window.axElement, targetSize)
-                if let readBack = AXBridge.frame(window.axElement) {
-                    frame = readBack
+                let shouldAnimateSize = request.animatesWindowResize
+                    && request.animation.isAnimated
+                    && packed
+                    && !sizesApproximatelyEqual(startSize, targetSize)
+                if shouldAnimateSize {
+                    // The frame loop interpolates the size and settles the
+                    // exact target after the slide.
+                    _ = windowChannel.cancelAndWait(timeout: 0.2)
+                    if normalizedSizes[window.id] == nil {
+                        normalizedSizes[window.id] = startSize
+                    }
+                    animatingSizeIndices.insert(index)
+                    plannedSizes.append(targetSize)
+                    frames.append(frame)
+                } else {
+                    // Do not resize while a queued animation write may still move
+                    // the same window underneath the readback.
+                    _ = windowChannel.cancelAndWait(timeout: 0.2)
+                    // Make room before growing at the right edge; otherwise the
+                    // window server or app may refuse to widen past the display.
+                    if request.animatesWindowResize,
+                       frame.minX + targetSize.width > usable.maxX + 0.5 {
+                        let fittedX = max(usable.minX, usable.maxX - targetSize.width)
+                        AXBridge.setPosition(window.axElement, CGPoint(x: fittedX, y: frame.minY))
+                        frame.origin.x = fittedX
+                    }
+                    AXBridge.setSize(window.axElement, targetSize)
+                    if let readBack = AXBridge.frame(window.axElement) {
+                        frame = readBack
+                    }
+                    normalizedSizes[window.id] = frame.size
+                    requestedSizes[window.id] = CGSize(width: frame.size.width, height: usableHeight)
+                    currentSizes[window.id] = frame.size
+                    // Resizing can shift the origin (for example when an app
+                    // grows around its center), so read the real position.
+                    currentOrigins[window.id] = frame.origin
+                    plannedSizes.append(frame.size)
+                    frames.append(frame)
                 }
-                normalizedSizes[window.id] = frame.size
+            } else {
+                let acceptedSize = normalizedSizes[window.id] ?? frame.size
+                currentSizes[window.id] = acceptedSize
+                plannedSizes.append(acceptedSize)
+                frames.append(frame)
+            }
+            channels.append(windowChannel)
+        }
+
+        // Second pass: compute placements. Packed layouts use the actual
+        // accepted widths (or the target width for an animated resize) so
+        // windows stay flush with no gaps.
+        let placements: [WindowPlacement]
+        if let activeIndex = request.packedActiveIndex {
+            placements = StripLayoutEngine.makePackedLayout(
+                display: request.geometry,
+                widths: plannedSizes.map(\.width),
+                activeIndex: activeIndex,
+                anchoredActiveX: request.anchoredActiveX
+            ).placements
+        } else {
+            placements = request.placements
+        }
+
+        for (index, window) in request.windows.enumerated() {
+            let size = plannedSizes[index]
+            let target = StripLayoutEngine.targetFrame(
+                for: placements[index],
+                actualSize: size,
+                display: request.geometry,
+                slotWidth: packed ? size.width : nil
+            )
+            let startOrigin = currentOrigins[window.id] ?? frames[index].origin
+            let startSize = currentSizes[window.id] ?? size
+            plans.append(
+                LayoutPlan(
+                    window: window,
+                    channel: channels[index],
+                    startOrigin: startOrigin,
+                    targetOrigin: target.origin,
+                    startSize: startSize,
+                    targetSize: size,
+                    animatesSize: animatingSizeIndices.contains(index)
+                )
+            )
+        }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let focusWindow: DriverWindow? = request.focus.flatMap { focus in
+            // Never try to focus our own accessory UI.
+            focus.pid == ownPID ? nil : focus
+        }
+        let isMoving = plans.contains { plan in
+            !pointsApproximatelyEqual(plan.startOrigin, plan.targetOrigin) || plan.animatesSize
+        }
+        var observedSizeArray = plannedSizes
+
+        if request.animation.isAnimated && isMoving {
+            // Issue the focus request first so AppKit can activate the target
+            // app while the windows slide; then verify after the slide.
+            if let focusWindow {
+                AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
             }
 
-            let target = StripLayoutEngine.targetFrame(
-                for: placement,
-                actualSize: frame.size,
-                display: request.geometry
+            let packedContext: PackedAnimationContext? = animatingSizeIndices.isEmpty
+                ? nil
+                : request.packedActiveIndex.map {
+                    PackedAnimationContext(
+                        display: request.geometry,
+                        activeIndex: $0,
+                        anchoredActiveX: request.anchoredActiveX
+                    )
+                }
+            let completed = animate(
+                plans: plans,
+                animation: request.animation,
+                refreshRate: request.displayRefreshRate,
+                packedContext: packedContext,
+                observedSizes: &observedSizeArray,
+                failures: &failures
             )
+            if completed, let focusWindow {
+                if !AXBridge.confirmFocus(focusWindow.axElement, pid: focusWindow.pid) {
+                    failures.append(
+                        DriverFailure(windowID: focusWindow.id, message: "Could not activate window")
+                    )
+                }
+            }
+        } else {
+            // Submit every exact target, then wait for all channels together
+            // (each channel runs on its own queue). This also supersedes any
+            // queued points from an interrupted animation.
+            for plan in plans {
+                plan.channel.submit(plan.targetOrigin)
+            }
 
-            if !pointsApproximatelyEqual(frame.origin, target.origin) {
-                let result = AXBridge.setPosition(window.axElement, target.origin)
-                if result != .success {
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+            for plan in plans {
+                let remaining = max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
+                let outcome = plan.channel.waitUntilIdle(timeout: remaining)
+                if !outcome.idle {
+                    failures.append(
+                        DriverFailure(windowID: plan.window.id, message: "Timed out moving window")
+                    )
+                } else if let error = outcome.error {
                     failures.append(
                         DriverFailure(
-                            windowID: window.id,
-                            message: "Could not move window (AX error \(result.rawValue))"
+                            windowID: plan.window.id,
+                            message: "Could not move window (AX error \(error.rawValue))"
+                        )
+                    )
+                } else {
+                    currentOrigins[plan.window.id] = plan.targetOrigin
+                }
+            }
+
+            if let focusWindow {
+                if !AXBridge.focusWindow(focusWindow.axElement, pid: focusWindow.pid) {
+                    failures.append(
+                        DriverFailure(windowID: focusWindow.id, message: "Could not activate window")
+                    )
+                }
+            }
+        }
+
+        // Drop positions, sizes and channels of windows that left the strip.
+        let validIDs = Set(request.windows.map(\.id))
+        currentOrigins = currentOrigins.filter { validIDs.contains($0.key) }
+        currentSizes = currentSizes.filter { validIDs.contains($0.key) }
+        for id in Array(positionChannels.keys) where !validIDs.contains(id) {
+            if let channel = positionChannels.removeValue(forKey: id) {
+                _ = channel.cancelAndWait(timeout: 0.1)
+            }
+        }
+
+        var observedSizes: [WindowID: CGSize] = [:]
+        for (index, window) in request.windows.enumerated() {
+            observedSizes[window.id] = observedSizeArray[index]
+        }
+        return LayoutResult(failures: failures, sizes: observedSizes)
+    }
+
+    /// Slides every window from its start origin to its target origin.
+    ///
+    /// Progress is derived from wall-clock time, so a slow Accessibility call
+    /// can reduce the frame count but never stretches the animation. If a new
+    /// layout or restore arrives mid-flight the loop stops immediately; the
+    /// next job starts from the last origin recorded in `currentOrigins`.
+    /// - Returns: `true` when the animation reached its target, `false` when it
+    ///   was interrupted by a newer job.
+    private func animate(
+        plans: [LayoutPlan],
+        animation: AnimationCurve,
+        refreshRate: Double,
+        packedContext: PackedAnimationContext?,
+        observedSizes: inout [CGSize],
+        failures: inout [DriverFailure]
+    ) -> Bool {
+        // Match the display (60 Hz or ProMotion 120 Hz) instead of hard-coding
+        // 60 fps, so each displayed frame gets a new position.
+        let rate = min(max(refreshRate, 60), 120)
+        let frameInterval: TimeInterval = 1.0 / rate
+        let start = ProcessInfo.processInfo.systemUptime
+        let duration = animation.duration
+        var nextFrameTime = start + frameInterval
+        var lastPoints: [WindowID: CGPoint] = [:]
+        var lastSizes: [WindowID: CGSize] = [:]
+        let movingPlans = plans.filter {
+            !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin) || $0.animatesSize
+        }
+        guard !movingPlans.isEmpty else { return true }
+        let resizesWindows = plans.contains { $0.animatesSize }
+
+        while true {
+            if hasPendingJob() { return false }
+
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if elapsed >= duration { break }
+
+            let eased = CGFloat(animation.progress(at: elapsed))
+
+            var frameSizes: [CGSize] = []
+            frameSizes.reserveCapacity(plans.count)
+            for plan in plans {
+                if plan.animatesSize {
+                    let width = plan.startSize.width
+                        + (plan.targetSize.width - plan.startSize.width) * eased
+                    let height = plan.startSize.height
+                        + (plan.targetSize.height - plan.startSize.height) * eased
+                    frameSizes.append(CGSize(width: width, height: height))
+                } else {
+                    frameSizes.append(plan.targetSize)
+                }
+            }
+
+            var frameOrigins: [CGPoint] = []
+            frameOrigins.reserveCapacity(plans.count)
+            if resizesWindows, let context = packedContext {
+                // Recompute the packed strip for every intermediate size so the
+                // resizing window and its neighbours stay flush on every frame.
+                let layout = StripLayoutEngine.makePackedLayout(
+                    display: context.display,
+                    widths: frameSizes.map(\.width),
+                    activeIndex: context.activeIndex,
+                    anchoredActiveX: context.anchoredActiveX
+                )
+                for (index, _) in plans.enumerated() {
+                    let size = frameSizes[index]
+                    let frame = StripLayoutEngine.targetFrame(
+                        for: layout.placements[index],
+                        actualSize: size,
+                        display: context.display,
+                        slotWidth: size.width
+                    )
+                    frameOrigins.append(frame.origin)
+                }
+            } else {
+                for plan in plans {
+                    let from = plan.startOrigin
+                    let to = plan.targetOrigin
+                    frameOrigins.append(
+                        CGPoint(
+                            x: from.x + (to.x - from.x) * eased,
+                            y: from.y + (to.y - from.y) * eased
                         )
                     )
                 }
             }
+
+            for (index, plan) in plans.enumerated() {
+                let isMoving = plan.animatesSize
+                    || resizesWindows
+                    || !pointsApproximatelyEqual(plan.startOrigin, plan.targetOrigin)
+                guard isMoving else { continue }
+                let point = frameOrigins[index]
+                let size = frameSizes[index]
+                if plan.animatesSize {
+                    if let previousPoint = lastPoints[plan.window.id],
+                       let previousSize = lastSizes[plan.window.id],
+                       abs(previousPoint.x - point.x) < 0.05,
+                       abs(previousPoint.y - point.y) < 0.05,
+                       abs(previousSize.width - size.width) < 0.05,
+                       abs(previousSize.height - size.height) < 0.05 {
+                        continue
+                    }
+                    // Position first so the larger frame always has room inside
+                    // the display, then resize; the channel writes both on its
+                    // own queue without blocking the frame clock.
+                    plan.channel.submit(origin: point, size: size)
+                    lastPoints[plan.window.id] = point
+                    lastSizes[plan.window.id] = size
+                    currentOrigins[plan.window.id] = point
+                    currentSizes[plan.window.id] = size
+                } else {
+                    if let previous = lastPoints[plan.window.id],
+                       abs(previous.x - point.x) < 0.05,
+                       abs(previous.y - point.y) < 0.05 {
+                        continue
+                    }
+                    plan.channel.submit(point)
+                    lastPoints[plan.window.id] = point
+                    currentOrigins[plan.window.id] = point
+                }
+            }
+
+            if hasPendingJob() { return false }
+
+            let now = ProcessInfo.processInfo.systemUptime
+            if nextFrameTime > now {
+                Thread.sleep(forTimeInterval: nextFrameTime - now)
+            }
+            nextFrameTime += frameInterval
+            let afterSleep = ProcessInfo.processInfo.systemUptime
+            if nextFrameTime < afterSleep {
+                // We fell behind by at least a frame; do not try to catch up in
+                // a burst, just schedule the next frame from now.
+                nextFrameTime = afterSleep + frameInterval
+            }
         }
 
-        if let focus = request.focus {
-            if ProcessInfo.processInfo.processIdentifier == focus.pid {
-                // Never try to focus our own accessory UI.
-            } else if !AXBridge.focusWindow(focus.axElement, pid: focus.pid) {
+        // Final exact targets. Waiting here guarantees the windows settle on
+        // their layout (no gaps left behind by a coalesced or dropped sample).
+        let settlingPlans = plans.filter {
+            $0.animatesSize
+                || resizesWindows
+                || !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin)
+        }
+        for plan in settlingPlans {
+            if plan.animatesSize {
+                plan.channel.submit(origin: plan.targetOrigin, size: plan.targetSize)
+                currentSizes[plan.window.id] = plan.targetSize
+            } else {
+                plan.channel.submit(plan.targetOrigin)
+            }
+            currentOrigins[plan.window.id] = plan.targetOrigin
+        }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+        for plan in settlingPlans {
+            let remaining = max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
+            let outcome = plan.channel.waitUntilIdle(timeout: remaining)
+            if !outcome.idle {
+                failures.append(
+                    DriverFailure(windowID: plan.window.id, message: "Timed out moving window")
+                )
+            } else if let error = outcome.error {
                 failures.append(
                     DriverFailure(
-                        windowID: focus.id,
-                        message: "Could not activate window"
+                        windowID: plan.window.id,
+                        message: "Could not move window (AX error \(error.rawValue))"
                     )
                 )
             }
         }
+        if hasPendingJob() { return false }
 
-        return failures
+        // If an app clamped the requested size (minimum/maximum width), the
+        // final width differs from the animation target. Read it back and
+        // re-seat the packed strip so no gap is left behind.
+        if resizesWindows, let context = packedContext {
+            var finalSizes = plans.map(\.targetSize)
+            for (index, plan) in plans.enumerated() where plan.animatesSize {
+                let actual = AXBridge.frame(plan.window.axElement)?.size ?? plan.targetSize
+                finalSizes[index] = actual
+                observedSizes[index] = actual
+                normalizedSizes[plan.window.id] = actual
+                requestedSizes[plan.window.id] = actual
+                currentSizes[plan.window.id] = actual
+            }
+            let layout = StripLayoutEngine.makePackedLayout(
+                display: context.display,
+                widths: finalSizes.map(\.width),
+                activeIndex: context.activeIndex,
+                anchoredActiveX: context.anchoredActiveX
+            )
+            var correctionPlans: [LayoutPlan] = []
+            for (index, plan) in plans.enumerated() {
+                let size = finalSizes[index]
+                let target = StripLayoutEngine.targetFrame(
+                    for: layout.placements[index],
+                    actualSize: size,
+                    display: context.display,
+                    slotWidth: size.width
+                )
+                let current = currentOrigins[plan.window.id] ?? plan.targetOrigin
+                if !pointsApproximatelyEqual(current, target.origin) {
+                    plan.channel.submit(target.origin)
+                    currentOrigins[plan.window.id] = target.origin
+                    correctionPlans.append(plan)
+                }
+            }
+            if !correctionPlans.isEmpty {
+                let correctionDeadline = ProcessInfo.processInfo.systemUptime + 0.45
+                for plan in correctionPlans {
+                    let remaining = max(
+                        0.01,
+                        correctionDeadline - ProcessInfo.processInfo.systemUptime
+                    )
+                    let outcome = plan.channel.waitUntilIdle(timeout: remaining)
+                    if !outcome.idle {
+                        failures.append(
+                            DriverFailure(
+                                windowID: plan.window.id,
+                                message: "Timed out moving window"
+                            )
+                        )
+                    } else if let error = outcome.error {
+                        failures.append(
+                            DriverFailure(
+                                windowID: plan.window.id,
+                                message: "Could not move window (AX error \(error.rawValue))"
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            for (index, plan) in plans.enumerated() where plan.animatesSize {
+                observedSizes[index] = plan.targetSize
+                normalizedSizes[plan.window.id] = plan.targetSize
+                requestedSizes[plan.window.id] = plan.targetSize
+                currentSizes[plan.window.id] = plan.targetSize
+            }
+        }
+
+        return !hasPendingJob()
+    }
+
+    /// True when a newer layout or a restore is waiting. The current job should
+    /// then stop at the next safe point and let the latest request take over.
+    private func hasPendingJob() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelCurrentAnimation || pendingLayout != nil || pendingRestore != nil
     }
 
     // MARK: Restore
 
     private func executeRestore(_ request: RestoreRequest) -> RestoreSummary {
-        // A restore cancels any normalization bookkeeping from the old session.
+        // A restore cancels any normalization or animation bookkeeping from the old session.
+        cancelCurrentAnimation = false
+        shutdownPositionChannels()
         currentSessionID = nil
         normalizedSizes.removeAll()
+        requestedSizes.removeAll()
+        currentSizes.removeAll()
+        currentOrigins.removeAll()
 
         var restored = 0
         var skipped = 0
@@ -418,5 +967,119 @@ public final class WindowDriver {
 
     private func sizesApproximatelyEqual(_ a: CGSize, _ b: CGSize) -> Bool {
         abs(a.width - b.width) < 1.0 && abs(a.height - b.height) < 1.0
+    }
+}
+
+/// Serial, latest-wins position writer for one window.
+///
+/// `submit` never blocks: if a write is in flight, only the newest pending
+/// position is kept. This prevents a slow or busy application from building a
+/// backlog of stale frames or stalling the animation clock for other windows.
+private final class WindowPositionChannel {
+    private struct FrameWrite {
+        let origin: CGPoint
+        let size: CGSize?
+    }
+
+    private let queue: DispatchQueue
+    private let condition = NSCondition()
+    private var element: AXUIElement
+    private var pendingWrite: FrameWrite?
+    private var isSending = false
+    private var lastError: AXError?
+
+    init(element: AXUIElement, label: String) {
+        self.element = element
+        self.queue = DispatchQueue(label: label, qos: .userInteractive)
+    }
+
+    func setElement(_ newElement: AXUIElement) {
+        condition.lock()
+        element = newElement
+        condition.unlock()
+    }
+
+    func submit(_ point: CGPoint) {
+        submit(origin: point, size: nil)
+    }
+
+    /// Submits a position, optionally with a new size. Size changes are written
+    /// after the position so a growing window always fits inside the display.
+    func submit(origin: CGPoint, size: CGSize?) {
+        condition.lock()
+        pendingWrite = FrameWrite(origin: origin, size: size)
+        let shouldStart = !isSending
+        if shouldStart { isSending = true }
+        condition.unlock()
+
+        if shouldStart {
+            queue.async { [weak self] in
+                self?.drain()
+            }
+        }
+    }
+
+    private func drain() {
+        while true {
+            condition.lock()
+            guard let write = pendingWrite else {
+                isSending = false
+                condition.broadcast()
+                condition.unlock()
+                return
+            }
+            pendingWrite = nil
+            let currentElement = element
+            condition.unlock()
+
+            let result: AXError
+            if let size = write.size {
+                let positionResult = AXBridge.setPosition(currentElement, write.origin)
+                let sizeResult = AXBridge.setSize(currentElement, size)
+                // Some apps shift the origin while resizing; re-apply the
+                // position so the frame stays exactly where the layout expects.
+                let finalPositionResult = AXBridge.setPosition(currentElement, write.origin)
+                if positionResult != .success {
+                    result = positionResult
+                } else if sizeResult != .success {
+                    result = sizeResult
+                } else {
+                    result = finalPositionResult
+                }
+            } else {
+                result = AXBridge.setPosition(currentElement, write.origin)
+            }
+
+            condition.lock()
+            // Clear the previous error on success so only the most recent
+            // write decides whether the window settled.
+            lastError = result == .success ? nil : result
+            condition.unlock()
+        }
+    }
+
+    /// Waits until the newest submitted write has been applied. A timed-out
+    /// wait returns `idle == false`; any remaining in-flight call finishes on
+    /// the channel queue.
+    func waitUntilIdle(timeout: TimeInterval) -> (idle: Bool, error: AXError?) {
+        let deadline = Date().addingTimeInterval(timeout)
+        condition.lock()
+        while isSending || pendingWrite != nil {
+            if !condition.wait(until: deadline) { break }
+        }
+        let idle = !(isSending || pendingWrite != nil)
+        let error = idle ? lastError : nil
+        condition.unlock()
+        return (idle, error)
+    }
+
+    /// Drops any queued write (the in-flight call, if any, still finishes) and
+    /// waits briefly for the channel to go idle.
+    @discardableResult
+    func cancelAndWait(timeout: TimeInterval) -> (idle: Bool, error: AXError?) {
+        condition.lock()
+        pendingWrite = nil
+        condition.unlock()
+        return waitUntilIdle(timeout: timeout)
     }
 }

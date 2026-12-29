@@ -16,6 +16,8 @@ struct KeycodeResolution {
 /// the letter printed on the key.
 enum KeyboardLayoutResolver {
     private static let letters: [Character] = ["z", "h", "l"]
+    /// Keys printed `=` and `-` are used with Option+Shift for resizing.
+    private static let resizeSymbols: [Character] = ["=", "-"]
 
     /// QWERTY physical positions, used only as documented fallbacks when the
     /// active layout has no plain Latin letter for one of the shortcuts.
@@ -23,6 +25,13 @@ enum KeyboardLayoutResolver {
         "z": CGKeyCode(kVK_ANSI_Z),
         "h": CGKeyCode(kVK_ANSI_H),
         "l": CGKeyCode(kVK_ANSI_L)
+    ]
+
+    /// QWERTY positions for the resize symbols. These never block the layout
+    /// from being reported as fully resolved; they are a silent fallback.
+    private static let qwertySymbolFallback: [Character: CGKeyCode] = [
+        "=": CGKeyCode(kVK_ANSI_Equal),
+        "-": CGKeyCode(kVK_ANSI_Minus)
     ]
 
     static func resolve() -> KeycodeResolution {
@@ -42,6 +51,7 @@ enum KeyboardLayoutResolver {
 
         if let layoutData {
             let keyboardType = UInt32(LMGetKbdType())
+            let wanted = letters + resizeSymbols
             layoutData.withUnsafeBytes { rawBuffer in
                 guard let base = rawBuffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
                     return
@@ -51,7 +61,7 @@ enum KeyboardLayoutResolver {
                         keycode: CGKeyCode(keycode),
                         layout: base,
                         keyboardType: keyboardType
-                    ), letters.contains(character), resolved[character] == nil {
+                    ), wanted.contains(character), resolved[character] == nil {
                         resolved[character] = CGKeyCode(keycode)
                     }
                 }
@@ -62,6 +72,9 @@ enum KeyboardLayoutResolver {
         for letter in letters where resolved[letter] == nil {
             resolved[letter] = qwertyFallback[letter]
             missing.append(letter)
+        }
+        for symbol in resizeSymbols where resolved[symbol] == nil {
+            resolved[symbol] = qwertySymbolFallback[symbol]
         }
 
         return KeycodeResolution(
@@ -126,7 +139,10 @@ enum KeyboardLayoutResolver {
         guard status == noErr, length == 1 else { return nil }
         guard let scalar = UnicodeScalar(characters[0]), scalar.isASCII else { return nil }
         let character = Character(String(scalar)).lowercased().first
-        guard let character, character.isLetter else { return nil }
-        return character
+        guard let character else { return nil }
+        if character.isLetter || resizeSymbols.contains(character) {
+            return character
+        }
+        return nil
     }
 }

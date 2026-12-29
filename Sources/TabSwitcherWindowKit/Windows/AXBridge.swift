@@ -1,6 +1,13 @@
 import AppKit
 import ApplicationServices
 
+/// Public frame reader for the app layer (used by the mouse-resize monitor).
+public enum WindowGeometryProbe {
+    public static func frame(of element: AXUIElement) -> CGRect? {
+        AXBridge.frame(element)
+    }
+}
+
 /// Thin, typed wrapper around the Accessibility C API.
 ///
 /// Every function is safe to call from a background queue. Callers use short
@@ -184,38 +191,38 @@ enum AXBridge {
         return result
     }
 
-    /// Activates the owning app and raises/focuses the requested window.
-    /// Returns true when the app was brought forward and the window reports
-    /// itself focused (or, for apps with incomplete AX focus attributes, when
-    /// activation succeeded).
+    /// Starts activating the owning app and asks AX to focus/raise the window.
+    /// Returns immediately after issuing the requests so a caller can begin a
+    /// slide animation while AppKit processes the activation. Call
+    /// `confirmFocus` afterwards to wait for and verify the result.
     @discardableResult
-    static func focusWindow(_ window: AXUIElement, pid: pid_t) -> Bool {
+    static func beginFocus(_ window: AXUIElement, pid: pid_t) -> Bool {
         let app = application(pid)
         let activationResult = activateApplication(pid: pid)
-        debugLog("focus pid \(pid): activation=\(activationResult) frontmostBefore=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
-
         let r1 = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         let r2 = AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, window)
         let r3 = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         let r4 = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         let r5 = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        let focusedFirst = waitForFocus(window, pid: pid)
-        debugLog("focus attempt 1: frontmost=\(r1.rawValue) focusedWindow=\(r2.rawValue) raise=\(r3.rawValue) main=\(r4.rawValue) focused=\(r5.rawValue) isFocused=\(focusedFirst) frontmostPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
+        debugLog("focus request pid \(pid): activation=\(activationResult) frontmost=\(r1.rawValue) focusedWindow=\(r2.rawValue) raise=\(r3.rawValue) main=\(r4.rawValue) focused=\(r5.rawValue) frontmostPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
+        return activationResult
+    }
 
-        if focusedFirst { return true }
+    /// Waits for the application to become frontmost and the window to report
+    /// focus. Retries the AX focus attributes once if activation was slow.
+    static func confirmFocus(_ window: AXUIElement, pid: pid_t) -> Bool {
+        if waitForFocus(window, pid: pid, attempts: 4) { return true }
 
-        // Activation can take a few hundred milliseconds. Re-assert focus
-        // once while it settles, then treat AX success as a soft success for
-        // apps with incomplete focus attributes.
+        let app = application(pid)
         let s1 = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
         let s2 = AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, window)
         let s3 = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         let s4 = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         let s5 = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        let focusedSecond = waitForFocus(window, pid: pid, attempts: 8)
-        debugLog("focus attempt 2: frontmost=\(s1.rawValue) focusedWindow=\(s2.rawValue) main=\(s3.rawValue) focused=\(s4.rawValue) raise=\(s5.rawValue) isFocused=\(focusedSecond) frontmostPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
+        let focused = waitForFocus(window, pid: pid, attempts: 8)
+        debugLog("focus confirm retry pid \(pid): frontmost=\(s1.rawValue) focusedWindow=\(s2.rawValue) main=\(s3.rawValue) focused=\(s4.rawValue) raise=\(s5.rawValue) isFocused=\(focused) frontmostPID=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1)")
 
-        if focusedSecond { return true }
+        if focused { return true }
 
         // Some apps expose neither focus attribute reliably. Treat them as
         // focused when their application did come frontmost and the target
@@ -223,12 +230,20 @@ enum AXBridge {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             return false
         }
-        let role = string(window, kAXRoleAttribute as CFString)
-        return role == (kAXWindowRole as String)
+        return string(window, kAXRoleAttribute as CFString) == (kAXWindowRole as String)
+    }
+
+    /// Activates the owning app, raises/focuses the requested window and waits
+    /// briefly for the change to take effect.
+    @discardableResult
+    static func focusWindow(_ window: AXUIElement, pid: pid_t) -> Bool {
+        if isWindowFocused(window, pid: pid) { return true }
+        _ = beginFocus(window, pid: pid)
+        return confirmFocus(window, pid: pid)
     }
 
     /// Polls until the application is frontmost and the window reports focus.
-    private static func waitForFocus(_ window: AXUIElement, pid: pid_t, attempts: Int = 6) -> Bool {
+    private static func waitForFocus(_ window: AXUIElement, pid: pid_t, attempts: Int) -> Bool {
         for attempt in 0..<attempts {
             if isWindowFocused(window, pid: pid) { return true }
             if attempt + 1 < attempts {
