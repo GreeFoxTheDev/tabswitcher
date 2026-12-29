@@ -1,0 +1,357 @@
+# TabSwitcher
+
+A native macOS menu-bar utility that turns the windows on your main display into a
+keyboard-driven horizontal carousel. It moves and focuses real windows through the
+public Accessibility (AX) and Core Graphics (CG) APIs — no private APIs, no Screen
+Recording, no kernel extensions, and no App Sandbox.
+
+**Requirements:** macOS 14 or later; Swift 5.9 or later (Xcode or Command Line Tools).
+
+## Build, test and run
+
+```bash
+# Compile the app and helper libraries
+swift build
+
+# Run the pure-logic unit tests
+swift test
+
+# Build, assemble and ad-hoc sign build/TabSwitcher.app
+./Scripts/build-app.sh release
+
+# Launch the bundled app
+open build/TabSwitcher.app
+```
+
+`Scripts/build-app.sh` puts the executable, `Info.plist` and `PkgInfo` into a proper
+`TabSwitcher.app` bundle (menu-bar-only: `LSUIElement = true`) and signs it. By
+default it uses an ad-hoc signature (`-`), which is enough for local use. For a
+stable identity across rebuilds or for distribution, pass your signing identity:
+
+```bash
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./Scripts/build-app.sh release
+```
+
+Always run the bundled `.app`. Running the naked SwiftPM binary works for
+development but has no stable bundle identity for macOS's permission system.
+
+## Accessibility permission
+
+TabSwitcher needs **System Settings → Privacy & Security → Accessibility** access
+to read window titles/positions and to move/focus other applications' windows. It
+does not need Screen Recording, Full Disk Access, or Input Monitoring.
+
+1. Launch `build/TabSwitcher.app`. Until access is granted, a setup window opens.
+2. Click **Request Access**. macOS adds TabSwitcher to the Accessibility list and
+   opens the relevant System Settings pane.
+3. Turn TabSwitcher on there. The setup window polls every second and switches to
+   "Accessibility access granted"; you can close it once it does.
+
+Notes:
+
+- **Revocation:** while running, the app checks trust every second and before
+  handling a management shortcut. If access is revoked during a session, management
+  mode stops immediately. Windows are left where they are, because restoring them
+  without Accessibility access is impossible. Re-grant access to use the app again.
+- **Rebuilds and ad-hoc signatures:** macOS identifies Accessibility permission by
+  code identity. An ad-hoc-signed rebuild can look like a new app and require
+  re-granting access. Use a stable signing identity to avoid this.
+- **Access without permission:** Option+Z shows the setup window with an
+  explanation instead of entering management mode. H/L, Shift+H/L and Escape are
+  never registered outside management mode.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌥ Z` | Enter management mode; press again to exit and **keep** the new arrangement and focused window |
+| `⌥ H` / `⌥ L` | Focus the window to the left / right (wraps at the ends) |
+| `⌥ ⇧ H` / `⌥ ⇧ L` | Move the focused window left / right (stops at the ends) |
+| `Esc` | Cancel management mode and **restore** the saved frames and previous focus |
+
+- Shortcuts follow the letters **printed** on the current keyboard layout. For
+  example, on Dvorak the physical key printed `H` is used for focus/move left even
+  though its QWERTY position is different. The layout is re-read when the input
+  source changes.
+- If the active layout has no plain Latin `Z`, `H` or `L` key (for example a
+  non-Latin layout), the corresponding QWERTY physical key position is used and
+  the setup window says so.
+- `H`/`L`/`Shift+H`/`Shift+L`/`Escape` are registered only while management mode
+  is active. `Esc` is consumed by TabSwitcher in that mode, so it does not also
+  reach the focused app.
+- Hotkeys are registered with Carbon `RegisterEventHotKey`; if another app already
+  owns one of them, setup lists the shortcut that could not be registered.
+
+## What management mode does
+
+### Entering (`⌥ Z`)
+
+1. Saves every eligible window's current frame, the previously focused window and
+   the frontmost application/bundle identifier.
+2. Sorts windows left-to-right by their current left edge (ties: top edge, then
+   process/window ID).
+3. Selects the currently focused window as active, or the leftmost window if the
+   focused window is not part of the set.
+4. Gives every window the usable height of the primary display and half its usable
+   width, clamped by each application's own minimum/maximum size. The size actually
+   accepted by the app is what positions the window.
+5. Lays the windows out in a strip where the active window is centered; endpoints
+   clamp so the strip never shows empty space past its ends. Non-intersecting slots
+   park off-screen while leaving a 3 pt sliver visible. The active window is focused
+   immediately.
+
+### While managing
+
+- A scan runs every 300 ms on a background queue. Stale scans (from before a newer
+  layout/order change) are discarded with a revision token.
+- **New windows** are inserted immediately to the right of the focused window and
+  keep their left-to-right discovery order. A new window becomes active only if
+  macOS focused it. If the focused window closes while another new window is
+  present, the new active window is focused.
+- **Closed or minimized windows** are removed after two consecutive scans agree
+  (so one transient AX timeout cannot eject a window). The gap closes; if the
+  removed window was active, its right neighbor becomes active, or the left
+  neighbor when it was last.
+- **External focus** on a managed window (for example a click) is adopted after a
+  1 s guard period following our own focus commands.
+- Sizes are normalized once per window per session; if a window's size changes
+  afterwards and differs from what was normalized, it is normalized again.
+- No tint, dim, border, highlight card or overlay is drawn over the real windows.
+  Only the active window's native appearance shows which window is focused.
+  Transitions are instant; there is no animation.
+
+### Leaving
+
+- `⌥ Z` (keep): stops scanning, performs a final layout/focus for the current
+  arrangement, and clears the saved snapshot. The windows stay in the carousel.
+- `Esc` / cancel: restores every saved window that still exists (skipping ones that
+  were minimized or have disappeared) and restores the previous focus, then reports
+  how many windows were restored, skipped or were unavailable.
+- Quitting the app (`⌘Q` from its menu or "Quit TabSwitcher" in the menu-bar menu)
+  restores synchronously if a session is still active.
+- If permission is revoked mid-session, mode stops without restoring (restoration
+  requires the same permission) and the setup window explains what happened.
+
+### Which windows are eligible
+
+A window is managed when all of the following hold:
+
+- It is a layer-0, on-screen window of another application (`pid !=` TabSwitcher's
+  own process) that intersects the primary display.
+- It is on the current Space (CG's on-screen list only includes the active Space).
+- Accessibility reports its role as `AXWindow`, its subrole as `AXStandardWindow`,
+  it is not minimized, and its position is settable.
+- It does not cover the whole primary display including the menu-bar strip. That
+  heuristic excludes full-screen windows without touching the undocumented
+  `AXFullScreen` attribute.
+
+Dialogs, sheets, floating panels, system UI and items without a standard
+position/size are skipped. This is deliberately conservative: some non-standard
+apps that expose only custom window types will not be managed.
+
+## Visuals and HUD
+
+- Default: no overlays at all. TabSwitcher never activates itself and never draws
+  over the managed windows.
+- Optional **Show Window HUD** (menu-bar menu, stored in `UserDefaults` key
+  `showHUD`, default off): a borderless, click-through, non-activating panel near
+  the bottom of the primary screen listing app icons and window titles in carousel
+  order. It has no active-window highlight so it cannot contradict the real
+  window's native focus appearance. It is hidden outside management mode.
+
+## Architecture
+
+```
+Sources/
+  TabSwitcherCore/        Pure, testable logic (no AppKit/AX dependencies)
+    WindowID.swift        Stable identity: (pid, CGWindowID)
+    DisplayGeometry.swift Usable/full frames in top-left global coordinates
+    StripLayout.swift     Slot geometry, centering, endpoint clamp, parking, target frames
+    StripOrder.swift      Focus wrap, reorder bounds, insert/remove rules
+    WindowMatcher.swift   AX↔CG matching algorithm
+  TabSwitcherWindowKit/   Window inspection and mutation (importable, tested by AXProbe)
+    DisplayProvider.swift NSScreen → top-left global display geometry
+    AXBridge.swift        Typed wrappers for AX attributes, frames, focus
+    WindowScanner.swift   CG enumeration, AX eligibility, matching, focus snapshot
+    WindowDriver.swift    Serial queue: latest-wins layouts, barrier restores, focus
+  TabSwitcher/            The menu-bar app
+    main.swift            NSApplication (accessory) + AppDelegate
+    AppDelegate.swift     Wiring: permissions, hotkeys, mode, HUD, status item
+    Core/ModeController.swift  Session state machine, enter/scan/diff/exit/cancel
+    Input/HotKeyManager.swift  Carbon global hotkeys + layout-change re-registration
+    Input/KeyboardLayout.swift TIS + UCKeyTranslate printed-letter → keycode resolution
+    Permissions/PermissionManager.swift  Trust polling and System Settings links
+    UI/HUDController.swift       Optional non-activating HUD panel
+    UI/OnboardingView.swift      SwiftUI setup/permission window
+    UI/StatusBarController.swift Menu-bar item and menu
+  AXProbe/main.swift      Diagnostics and real-window verification tool
+Tests/TabSwitcherCoreTests/  XCTest coverage for layout, order and matching
+Scripts/build-app.sh         Build + bundle + sign
+Resources/Info.plist         Bundle metadata (LSUIElement, bundle id, minimum OS)
+```
+
+### Coordinate spaces
+
+AppKit screens use bottom-left origin coordinates; Accessibility and Core Graphics
+window frames use top-left global coordinates. `DisplayProvider` converts the
+primary screen's `frame`/`visibleFrame` once, and all strip math, scanning and
+window mutations operate in top-left global coordinates. The primary display is
+`NSScreen.screens.first`.
+
+### AX↔CG matching (why and how)
+
+Core Graphics is the source of truth for *which on-screen windows exist and where
+they are*: it lists on-screen layer-0 windows on the current Space, in front-to-back
+order, with a process ID, a `CGWindowID` and bounds. Accessibility is the source of
+truth for *the objects we can manipulate* and for metadata CG does not reliably
+provide (titles, subrole, settable position, focus, minimized state).
+
+The two systems expose separate window identifiers and can disagree briefly while
+a window is opening, closing or animating, so TabSwitcher matches them:
+
+1. A managed window's identity is `WindowID(pid, cgWindowID)`.
+2. For each process, the scanner reads CG's windows and AX's `AXWindows` list, and
+   filters the AX list to eligible standard windows.
+3. **Preserved bindings first:** each window's previous AX element is kept while
+   it still exists and appears in the new AX candidate list. This keeps identity
+   stable during the short interval when our own moves make geometry stale.
+4. **Greedy geometry matching** fills the rest: candidate pairs are ordered by a
+   geometric error over position and size, and only pairs within a tolerance of
+   24 pt on each of x, y, width and height are eligible. If titles are known on
+   both sides and agree, that pair is preferred over a closer pair with a
+   different title. The matching is strictly one-to-one.
+5. Unmatched AX candidates (dialogs, panels, full-screen windows, off-Space
+   windows) are ignored; unmatched CG windows cannot be managed without an AX
+   handle.
+6. Titles shown in the HUD/status come from AX, not CG (CG titles are optional and
+   often absent without Screen Recording access).
+
+The full-screen heuristic is geometric: if the AX frame covers the entire primary
+display frame including the menu-bar area (within 4 pt), it is treated as a
+full-screen window and excluded. Native full-screen windows live on a separate
+Space, so they also do not appear in CG's on-screen/current-Space list.
+
+## Driving windows safely
+
+All window mutations and focus requests run on one serial `WindowDriver` queue so
+two key presses can never interleave their AX calls.
+
+- Layouts are **latest wins**: rapid `H`/`L` presses collapse to the newest
+  arrangement; older pending layouts are dropped.
+- Restore jobs are **barriers**: submitting a restore clears pending layouts, and
+  any layout submitted afterwards runs after it. Restore re-reads the saved AX
+  references, skips windows that no longer exist or are minimized, and tries to
+  restore the exact saved focus:
+  1. the saved window if it was managed and still exists,
+  2. otherwise the raw focused window element (e.g. a dialog),
+  3. otherwise re-activate the previously frontmost app (by PID, then bundle ID).
+- Focus first asks AppKit to activate the owning application, then sets
+  `AXFrontmost`, `AXFocusedWindow`, raises the window, and sets `AXMain`/
+  `AXFocused`, polling briefly (a few tens of milliseconds) for the application
+  to actually become frontmost. A window only counts as focused when its
+  application is frontmost **and** the window reports focus through AX. Driver
+  operations are always performed on background queues; the main run loop remains
+  free to process AppKit activation requests.
+- Frames are applied as size first, then position, which works better with apps
+  that clamp origin relative to size. Some apps refuse or clamp sizes/positions;
+  those failures are reported in the menu-bar status rather than crashing.
+- AX calls use short messaging timeouts so one unresponsive app cannot stall the
+  queue indefinitely.
+
+## AXProbe (diagnostics)
+
+`AXProbe` exercises the same scanner/driver stack as the app, from the command
+line. The calling process needs Accessibility permission.
+
+```bash
+swift build
+BIN="$(swift build --show-bin-path)/AXProbe"
+
+# List eligible windows (read-only)
+"$BIN" scan
+"$BIN" scan --pids 1234,5678
+
+# Move, focus, reorder and restore ONLY the explicitly selected windows
+"$BIN" exercise --ids 1234:55,5678:77
+"$BIN" exercise --pids 1234,5678
+```
+
+`exercise` refuses to run without `--pids` or `--ids`. It saves the selected
+windows' frames and focus, focuses the first/middle/last positions, performs one
+reorder, then restores the original frames and focus and exits non-zero on any
+mismatch. It prints each window's app, title, frame, expected frame and focus
+result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
+
+## Limitations and known constraints
+
+- **Primary display only.** The carousel uses `NSScreen.screens.first`; other
+  displays are neither laid out nor scanned. Windows on other Spaces are excluded
+  by design (current-Space management only).
+- **One display at a time, no cross-display moves.** This is an intentional MVP
+  boundary.
+- **App size limits are respected, not overridden.** A window that clamps to a
+  minimum width/height is placed using the size it actually accepted; a window
+  that refuses to move or focus is left alone and reported. Restore can therefore
+  differ from the saved frame only if the app itself refuses the saved geometry.
+- **Full-screen detection is heuristic.** It uses the public "covers the full
+  display including menu bar" test instead of the undocumented `AXFullScreen`
+  attribute.
+- **Other window managers can fight TabSwitcher.** Tools that continuously tile or
+  relocate windows (yabai, Rift, native tiling, etc.) may immediately override
+  TabSwitcher's frames or steal activation; behavior alongside them is not
+  supported.
+- **No animation.** Transitions are instant by design so layout never lies about
+  where a window actually is.
+- **Escape is only consumed in management mode.** Outside it, Esc passes through
+  normally; Z/H/L always require Option (and Shift for moves).
+- **Menus and other non-standard windows are skipped** by the subrole/role filter.
+- **Not sandboxed / not Mac App Store.** It needs Accessibility access to other
+  apps' windows, which the App Sandbox does not allow. It is intended for local
+  builds signed with your own identity.
+
+## What has been tested (and what has not)
+
+Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
+
+- `swift build` completes without errors or warnings for all targets.
+- `swift test`: **32 unit tests, 0 failures** covering strip layout geometry
+  (clamping, centering, non-zero screen origin, oversized windows, parking),
+  strip ordering (wrap, bounded reorder, insertion, removal neighbor rules, empty
+  state) and AX↔CG matching (exact/approximate matches, size disagreement,
+  one-to-one assignment, title tie-breaking, prior bindings).
+- `./Scripts/build-app.sh release` produces a correctly structured, ad-hoc-signed
+  `TabSwitcher.app`; launching it showed the SwiftUI setup window and menu-bar
+  status item, and the app reported granted Accessibility access in that run.
+- **Real-window engine test via `AXProbe`:** with a competing tiling window
+  manager paused (Rift was active in this desktop and was temporarily stopped, then
+  resumed):
+  - 6 windows of one app (TextEdit): entry frames, active centered, first and
+    last positions clamped, reorder, restore of all frames and focus — all passed.
+  - 8 windows across 3 apps (TextEdit, Activity Monitor, Calculator): the same
+    sequence including focus at first/middle/last index — all passed.
+  - Failures encountered earlier were traced to (a) the CLI probe blocking its own
+    run loop so AppKit could not process activation, and (b) the tiling manager
+    re-moving windows; both were resolved in the probe/testing setup, not papered
+    over in the driver. A window smaller than an app's enforced minimum size
+    exposed expected clamping on restore (TextEdit widened to its minimum).
+
+Not yet verified by an automated or interactive end-to-end run:
+
+- Real physical key presses driving the Carbon hotkeys in the final bundle
+  (`⌥Z`, `⌥H/L`, `⌥⇧H/L`, `Esc`), including layout changes (only the keycode
+  resolver was checked against the ABC layout, resolving Z→6, H→4, L→37).
+- Full interactive transitions through the bundled app's `ModeController`
+  (enter via hotkey, periodic 300 ms scans adding/closing/minimizing windows,
+  external focus adoption, new-window insertion and selection live).
+- Visual behavior of the optional HUD, onboarding window after grant/revoke, and
+  the "Close"/"Open System Settings"/"Recheck" buttons, beyond the initial setup
+  window shown at launch.
+- Permission revocation while a session is active, quit-during-session restore,
+  multi-Space/full-screen edge cases, keyboard layouts other than ABC, and
+  behavior on macOS 14–26 (built and tested only on macOS 27.3 here).
+- Interaction with other tiling/window managers is explicitly unsupported.
+
+Manual smoke test still recommended on a normal desktop: build the bundle, grant
+Accessibility, open 3 apps (at least one with two windows), press `⌥Z`, check the
+active window is centered/focused, try `⌥L`/`⌥H`, `⌥⇧L`/`⌥⇧H`, then `Esc` to verify
+restore and `⌥Z` twice to verify keep-mode.
