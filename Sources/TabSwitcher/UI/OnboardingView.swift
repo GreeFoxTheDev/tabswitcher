@@ -54,12 +54,40 @@ struct OnboardingView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    Toggle("Escape cancels management mode", isOn: $preferences.escapeCancelsEnabled)
+                        .toggleStyle(.switch)
+                    Text("Off by default: Option+Z alone toggles management mode on and off. When on, Esc cancels management and restores the previous window positions and focus.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     Toggle("Animate window resizing", isOn: $preferences.resizeAnimationsEnabled)
                         .toggleStyle(.switch)
                     Text("Windows and their neighbours resize and shift smoothly when using ⌥⇧= / ⌥⇧- or dragging a window edge with the mouse.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Animation crossfade")
+                                .font(.callout)
+                            Spacer(minLength: 0)
+                            Text("\(Int(preferences.animationCrossfadeMilliseconds.rounded())) ms")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $preferences.animationCrossfadeMilliseconds,
+                            in: 100...300,
+                            step: 10
+                        )
+                        Text("How long the snapshot overlay cross-fades into the real committed windows after a slide, smoothing contrast and shadow changes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
 
                     if reduceMotion {
                         Label("Reduce Motion is enabled in macOS, so transitions and resizing will stay instant until it is turned off.", systemImage: "figure.walk.motion")
@@ -94,6 +122,32 @@ struct OnboardingView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.top, 2)
+
+                    Divider()
+
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: permissions.hasScreenRecording
+                            ? "checkmark.circle.fill"
+                            : "info.circle")
+                            .foregroundStyle(permissions.hasScreenRecording ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(permissions.hasScreenRecording
+                                ? "Smooth snapshot sliding is enabled"
+                                : "Smooth snapshot sliding needs Screen Recording")
+                                .font(.callout)
+                                .fontWeight(.medium)
+                            Text("Sideways slides use cached thumbnails on a GPU overlay. Without Screen Recording, TabSwitcher falls back to moving real windows over Accessibility.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        if !permissions.hasScreenRecording {
+                            Button("Enable…") {
+                                permissions.requestScreenRecording()
+                            }
+                        }
+                    }
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,11 +210,11 @@ struct OnboardingView: View {
                     shortcutRow("⌥ ⇧ H  /  ⌥ ⇧ L", "Move the focused window left / right (stops at the ends)")
                     shortcutRow("⌥ ⇧ =  /  ⌥ ⇧ -", "Widen / narrow the focused window; neighbours keep their sizes and shift around it")
                     shortcutRow("Mouse drag", "Drag any managed window's edge (including at screen edges) to resize it; neighbours stay glued and reflow around it")
-                    shortcutRow("Esc", "Cancel management mode, restore the previous window positions and return focus to the previously focused window")
+                    shortcutRow("Esc (optional)", "When Escape cancels management mode is enabled: cancel and restore the previous window positions and focus")
                 }
                 .font(.callout)
 
-                Text("H / L / Z follow the printed letter on the current keyboard layout. H/L, Shift+H/L and Esc are active only in management mode.")
+                Text("H / L / Z follow the printed letter on the current keyboard layout. H/L and Shift+H/L are active only in management mode. Escape is not captured unless the Escape setting is turned on.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

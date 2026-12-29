@@ -18,26 +18,33 @@ public enum DisplayProvider {
     /// The primary display: the screen at index zero, containing the menu bar.
     public static func primaryDisplay() -> PrimaryDisplay? {
         guard let screen = NSScreen.screens.first else { return nil }
-        let primaryHeight = screen.frame.maxY
-        let cocoaUsable = screen.visibleFrame
-        let cocoaFull = screen.frame
+        // NSScreen.screens.first is the primary display and shares its origin
+        // with the Quartz global coordinate space's vertical mirror line.
+        let space = CoordinateSpace(primaryFrame: screen.frame)
+        let geometry = space.displayGeometry(
+            appKitFrame: screen.frame,
+            appKitVisibleFrame: screen.visibleFrame,
+            backingScale: screen.backingScaleFactor,
+            sliver: 3
+        )
+        return PrimaryDisplay(geometry: geometry, screen: screen)
+    }
 
-        let usable = CGRect(
-            x: cocoaUsable.minX,
-            y: primaryHeight - cocoaUsable.maxY,
-            width: cocoaUsable.width,
-            height: cocoaUsable.height
-        )
-        let full = CGRect(
-            x: cocoaFull.minX,
-            y: primaryHeight - cocoaFull.maxY,
-            width: cocoaFull.width,
-            height: cocoaFull.height
-        )
+    /// AppKit frame of a Quartz-coordinate rect on the primary display.
+    public static func appKitFrame(
+        forQuartzFrame frame: CGRect,
+        primaryScreen: NSScreen? = nil
+    ) -> CGRect {
+        guard let primary = primaryScreen ?? NSScreen.screens.first else { return frame }
+        return CoordinateSpace(primaryFrame: primary.frame).quartzRectToAppKit(frame)
+    }
 
-        return PrimaryDisplay(
-            geometry: DisplayGeometry(usableFrame: usable, fullFrame: full, sliver: 3),
-            screen: screen
-        )
+    /// Quartz-coordinate rect for an AppKit global screen rect.
+    public static func quartzFrame(
+        forAppKitFrame frame: CGRect,
+        primaryScreen: NSScreen? = nil
+    ) -> CGRect {
+        guard let primary = primaryScreen ?? NSScreen.screens.first else { return frame }
+        return CoordinateSpace(primaryFrame: primary.frame).appKitRectToQuartz(frame)
     }
 }

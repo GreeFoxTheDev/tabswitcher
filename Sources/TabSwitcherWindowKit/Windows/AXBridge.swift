@@ -10,6 +10,16 @@ public enum WindowGeometryProbe {
     public static func isMinimized(_ element: AXUIElement) -> Bool {
         AXBridge.bool(element, kAXMinimizedAttribute as CFString) == true
     }
+
+    /// Currently focused window of the frontmost (or system-focused) app.
+    /// Used by the fast external-activation hook for Cmd+Tab / app switches.
+    public static func focusedWindow() -> AXUIElement? {
+        if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           let window = AXBridge.focusedWindow(pid: front) {
+            return window
+        }
+        return AXBridge.focusedWindowFromSystem()
+    }
 }
 
 /// Thin, typed wrapper around the Accessibility C API.
@@ -111,12 +121,75 @@ enum AXBridge {
 
     @discardableResult
     static func setFrame(_ element: AXUIElement, _ frame: CGRect) -> AXError {
-        // Size first: some applications clamp the origin relative to the new
-        // size. The final position is applied after the resize.
-        let sizeResult = setSize(element, frame.size)
-        let positionResult = setPosition(element, frame.origin)
-        if positionResult != .success { return positionResult }
-        return sizeResult
+        applyFrame(element, frame, order: .sizeFirst).error
+    }
+
+    enum FrameWriteOrder {
+        /// Position first so a window growing near a display edge fits before
+        /// the size write; then size, then re-apply position in case the app
+        /// shifted its origin while resizing.
+        case positionFirst
+        /// Size first, then position. Some apps clamp origin relative to size.
+        case sizeFirst
+    }
+
+    struct FrameWriteResult {
+        let error: AXError
+        let actualFrame: CGRect?
+        let sizeError: AXError?
+        let positionError: AXError?
+    }
+
+    /// Writes a frame using a safe order and always reads back the actual
+    /// position/size so callers can detect clamping or stepped resizing.
+    @discardableResult
+    static func applyFrame(
+        _ element: AXUIElement,
+        _ frame: CGRect,
+        order: FrameWriteOrder
+    ) -> FrameWriteResult {
+        var sizeError: AXError = .success
+        var positionError: AXError = .success
+
+        switch order {
+        case .positionFirst:
+            positionError = setPosition(element, frame.origin)
+            sizeError = setSize(element, frame.size)
+            let finalPosition = setPosition(element, frame.origin)
+            if finalPosition != .success && positionError == .success {
+                positionError = finalPosition
+            }
+        case .sizeFirst:
+            sizeError = setSize(element, frame.size)
+            positionError = setPosition(element, frame.origin)
+        }
+
+        var actual = self.frame(element)
+        // If the app shifted the origin while resizing, re-apply once and
+        // read back again.
+        if let current = actual,
+           abs(current.minX - frame.minX) > 0.5 || abs(current.minY - frame.minY) > 0.5 {
+            let retry = setPosition(element, frame.origin)
+            if retry != .success && positionError == .success {
+                positionError = retry
+            }
+            actual = self.frame(element) ?? current
+        }
+
+        let error: AXError
+        if positionError != .success {
+            error = positionError
+        } else if sizeError != .success {
+            error = sizeError
+        } else {
+            error = .success
+        }
+        return FrameWriteResult(
+            error: error,
+            actualFrame: actual,
+            sizeError: sizeError,
+            positionError: positionError
+        )
     }
 
     // MARK: Focus

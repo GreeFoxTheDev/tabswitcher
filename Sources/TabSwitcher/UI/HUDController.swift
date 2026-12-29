@@ -3,6 +3,7 @@ import ApplicationServices
 import QuartzCore
 import SwiftUI
 import TabSwitcherCore
+import TabSwitcherWindowKit
 
 struct HUDItemViewData: Identifiable {
     let id: String
@@ -427,11 +428,9 @@ final class HUDController {
 
         let primary = NSScreen.screens.first ?? screen
         // AX frames use global top-left coordinates; AppKit uses bottom-left.
-        let appKitFrame = CGRect(
-            x: dockAXFrame.minX,
-            y: primary.frame.maxY - dockAXFrame.maxY,
-            width: dockAXFrame.width,
-            height: dockAXFrame.height
+        let appKitFrame = DisplayProvider.appKitFrame(
+            forQuartzFrame: dockAXFrame,
+            primaryScreen: primary
         )
         let isBottomDock = appKitFrame.height < screen.frame.height * 0.5
         return (true, isBottomDock ? appKitFrame.maxY : nil)

@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         modeController.animationsEnabled = preferences.animationsEnabled
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
+        modeController.animationCrossfadeDuration =
+            preferences.animationCrossfadeMilliseconds / 1000.0
         preferences.onChange = { [weak self] in
             self?.preferencesChanged()
         }
@@ -30,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding = OnboardingWindowController(permissions: permissions, preferences: preferences)
 
         hotKeys = HotKeyManager()
+        hotKeys.setEscapeEnabled(preferences.escapeCancelsEnabled)
         hotKeys.onAction = { [weak self] action in
             self?.handleHotKey(action)
         }
@@ -54,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusBar.onToggleResizeAnimations = { [weak self] in
             self?.preferences.resizeAnimationsEnabled.toggle()
+        }
+        statusBar.onToggleEscape = { [weak self] in
+            self?.preferences.escapeCancelsEnabled.toggle()
         }
         statusBar.onQuit = {
             NSApp.terminate(nil)
@@ -145,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeController.shrinkActiveWindow()
 
         case .cancel:
+            guard preferences.escapeCancelsEnabled else { return }
             guard ensureTrustedForManagementAction() else { return }
             modeController.cancel()
         }
@@ -226,6 +233,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func preferencesChanged() {
         modeController.animationsEnabled = preferences.animationsEnabled
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
+        modeController.animationCrossfadeDuration =
+            preferences.animationCrossfadeMilliseconds / 1000.0
+        hotKeys?.setEscapeEnabled(preferences.escapeCancelsEnabled)
         refreshUI()
     }
 
@@ -266,7 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeActive: modeController.isActive,
             showHUD: preferences.showHUD,
             animationsEnabled: preferences.animationsEnabled,
-            resizeAnimationsEnabled: preferences.resizeAnimationsEnabled
+            resizeAnimationsEnabled: preferences.resizeAnimationsEnabled,
+            escapeCancelsEnabled: preferences.escapeCancelsEnabled
         )
 
         // Management-only hotkeys (H/L, Shift+H/L, Escape) are registered

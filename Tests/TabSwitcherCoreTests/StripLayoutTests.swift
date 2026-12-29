@@ -233,6 +233,35 @@ final class StripLayoutTests: XCTestCase {
         XCTAssertEqual(packed.placements[2], .visible(slotX: 860))
     }
 
+    func testPackedRetinaFramesSnapFlushWithoutSeams() {
+        let retina = DisplayGeometry(
+            usableFrame: CGRect(x: 0, y: 25, width: 1512, height: 907),
+            fullFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            sliver: 3,
+            backingScale: 2
+        )
+        let widths: [CGFloat] = [503.3, 499.7, 511.1]
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: retina,
+            widths: widths,
+            activeIndex: 1
+        )
+        let frames = (0..<3).map { index in
+            StripLayoutEngine.targetFrame(
+                for: packed.placements[index],
+                actualSize: CGSize(width: widths[index], height: 907),
+                display: retina,
+                slotWidth: widths[index]
+            )
+        }
+        XCTAssertEqual(frames[0].maxX, frames[1].minX, accuracy: 0.0001)
+        XCTAssertEqual(frames[1].maxX, frames[2].minX, accuracy: 0.0001)
+        for frame in frames {
+            XCTAssertEqual(frame.minX * 2, (frame.minX * 2).rounded(), accuracy: 0.0001)
+            XCTAssertEqual(frame.width * 2, (frame.width * 2).rounded(), accuracy: 0.0001)
+        }
+    }
+
     func testAnchoredPackedLayoutCanAnchorNonActiveEdgeWindow() {
         // Resizing the left-most window while the middle one stays active must
         // keep the left window's left edge under the cursor and stay flush.

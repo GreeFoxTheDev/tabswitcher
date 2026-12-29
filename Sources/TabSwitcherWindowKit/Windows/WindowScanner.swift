@@ -8,6 +8,7 @@ public struct WindowInfo {
     public let id: WindowID
     public let pid: pid_t
     public let appName: String
+    public let bundleIdentifier: String?
     public let title: String
     public let axElement: AXUIElement
     public let frame: CGRect
@@ -20,11 +21,13 @@ public struct WindowInfo {
         title: String,
         axElement: AXUIElement,
         frame: CGRect,
-        isFocused: Bool
+        isFocused: Bool,
+        bundleIdentifier: String? = nil
     ) {
         self.id = id
         self.pid = pid
         self.appName = appName
+        self.bundleIdentifier = bundleIdentifier
         self.title = title
         self.axElement = axElement
         self.frame = frame
@@ -137,6 +140,7 @@ public final class WindowScanner {
                   !application.isTerminated else { continue }
 
             let appName = application.localizedName ?? "Unknown Application"
+            let bundleIdentifier = application.bundleIdentifier
             let appElement = AXBridge.application(pid)
 
             guard let rawWindows = AXBridge.children(
@@ -191,7 +195,8 @@ public final class WindowScanner {
                         title: candidate.title,
                         axElement: candidate.element,
                         frame: candidate.frame,
-                        isFocused: false
+                        isFocused: false,
+                        bundleIdentifier: bundleIdentifier
                     ),
                     candidate.element
                 ))

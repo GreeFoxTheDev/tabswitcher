@@ -32,6 +32,7 @@ final class HotKeyManager {
     private var eventHandler: EventHandlerRef?
     private var hotKeyRefs: [HotKeyAction: EventHotKeyRef] = [:]
     private var managementEnabled = false
+    private var escapeEnabled = false
     private var layoutObserver: NSObjectProtocol?
 
     private(set) var resolution: KeycodeResolution
@@ -65,10 +66,17 @@ final class HotKeyManager {
         registerAll()
     }
 
-    /// H/L, Shift+H/L and Escape exist only while management mode is active.
+    /// H/L and Shift+H/L exist only while management mode is active.
     func setManagementEnabled(_ enabled: Bool) {
         guard enabled != managementEnabled else { return }
         managementEnabled = enabled
+        registerAll()
+    }
+
+    /// Escape is optional and off by default (Option+Z alone toggles mode).
+    func setEscapeEnabled(_ enabled: Bool) {
+        guard enabled != escapeEnabled else { return }
+        escapeEnabled = enabled
         registerAll()
     }
 
@@ -91,6 +99,7 @@ final class HotKeyManager {
 
         for action in HotKeyAction.allCases {
             if action.isManagementOnly && !managementEnabled { continue }
+            if action == .cancel && !escapeEnabled { continue }
             if register(action) == false {
                 failedActions.insert(action)
             }

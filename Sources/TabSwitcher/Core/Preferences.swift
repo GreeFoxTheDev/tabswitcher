@@ -25,14 +25,31 @@ enum HUDDockBehavior: String, CaseIterable, Identifiable {
 final class Preferences: ObservableObject {
     static let animationsKey = "animationsEnabled"
     static let resizeAnimationsKey = "resizeAnimationsEnabled"
+    static let crossfadeMillisecondsKey = "animationCrossfadeMilliseconds"
     static let showHUDKey = "showHUD"
     static let hudDockBehaviorKey = "hudDockBehavior"
+    static let escapeCancelsKey = "escapeCancelsEnabled"
 
     /// Whether window transitions slide. Default is on.
     @Published var animationsEnabled: Bool {
         didSet {
             guard oldValue != animationsEnabled else { return }
             defaults.set(animationsEnabled, forKey: Self.animationsKey)
+            onChange?()
+        }
+    }
+
+    /// Duration in milliseconds of the snapshot-overlay cross-fade after real
+    /// windows/focus commit. Clamped to 100...300 ms; default 120 ms.
+    @Published var animationCrossfadeMilliseconds: Double {
+        didSet {
+            let clamped = min(max(animationCrossfadeMilliseconds, 100), 300)
+            if clamped != animationCrossfadeMilliseconds {
+                animationCrossfadeMilliseconds = clamped
+                return
+            }
+            guard oldValue != animationCrossfadeMilliseconds else { return }
+            defaults.set(animationCrossfadeMilliseconds, forKey: Self.crossfadeMillisecondsKey)
             onChange?()
         }
     }
@@ -66,6 +83,16 @@ final class Preferences: ObservableObject {
         }
     }
 
+    /// Whether Escape cancels management mode and restores the saved frames.
+    /// Default is off: Option+Z alone toggles management mode on and off.
+    @Published var escapeCancelsEnabled: Bool {
+        didSet {
+            guard oldValue != escapeCancelsEnabled else { return }
+            defaults.set(escapeCancelsEnabled, forKey: Self.escapeCancelsKey)
+            onChange?()
+        }
+    }
+
 
     private let defaults: UserDefaults
     /// Called after a preference was changed and persisted.
@@ -83,6 +110,14 @@ final class Preferences: ObservableObject {
         } else {
             resizeAnimationsEnabled = true
         }
+        if defaults.object(forKey: Self.crossfadeMillisecondsKey) != nil {
+            animationCrossfadeMilliseconds = min(
+                max(defaults.double(forKey: Self.crossfadeMillisecondsKey), 100),
+                300
+            )
+        } else {
+            animationCrossfadeMilliseconds = 120
+        }
         showHUD = defaults.bool(forKey: Self.showHUDKey)
         if let raw = defaults.string(forKey: Self.hudDockBehaviorKey),
            let behavior = HUDDockBehavior(rawValue: raw) {
@@ -90,5 +125,6 @@ final class Preferences: ObservableObject {
         } else {
             hudDockBehavior = .hide
         }
+        escapeCancelsEnabled = defaults.bool(forKey: Self.escapeCancelsKey)
     }
 }

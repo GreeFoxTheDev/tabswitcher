@@ -9,12 +9,52 @@ public struct DriverWindow {
     public let pid: pid_t
     public let axElement: AXUIElement
     public let knownFrame: CGRect
+    public let bundleIdentifier: String?
+    public let title: String
 
-    public init(id: WindowID, pid: pid_t, axElement: AXUIElement, knownFrame: CGRect) {
+    public init(
+        id: WindowID,
+        pid: pid_t,
+        axElement: AXUIElement,
+        knownFrame: CGRect,
+        bundleIdentifier: String? = nil,
+        title: String = ""
+    ) {
         self.id = id
         self.pid = pid
         self.axElement = axElement
         self.knownFrame = knownFrame
+        self.bundleIdentifier = bundleIdentifier
+        self.title = title
+    }
+}
+
+/// Flag-gated (`TABSWITCHER_TRACE_LAYOUT=1`) layout/move diagnostics. Emits
+/// bundle id, title, requested rect, actual rect and delta.
+public enum LayoutTrace {
+    public static let isEnabled: Bool =
+        ProcessInfo.processInfo.environment["TABSWITCHER_TRACE_LAYOUT"] == "1"
+
+    static func log(
+        operation: String,
+        window: DriverWindow?,
+        requested: CGRect,
+        actual: CGRect
+    ) {
+        guard isEnabled else { return }
+        let bundle = window?.bundleIdentifier ?? "?"
+        let title = window?.title.replacingOccurrences(of: "\n", with: " ") ?? ""
+        let dx = actual.minX - requested.minX
+        let dy = actual.minY - requested.minY
+        let dw = actual.width - requested.width
+        let dh = actual.height - requested.height
+        print(String(
+            format: "[layout] op=%@ bundle=%@ title=\"%@\" requested=(%.1f,%.1f,%.1f,%.1f) actual=(%.1f,%.1f,%.1f,%.1f) delta=(%.1f,%.1f,%.1f,%.1f)",
+            operation, bundle, title,
+            requested.minX, requested.minY, requested.width, requested.height,
+            actual.minX, actual.minY, actual.width, actual.height,
+            dx, dy, dw, dh
+        ))
     }
 }
 
@@ -86,12 +126,23 @@ public struct SavedWindowState {
     public let pid: pid_t
     public let axElement: AXUIElement
     public let frame: CGRect
+    public let bundleIdentifier: String?
+    public let title: String
 
-    public init(id: WindowID, pid: pid_t, axElement: AXUIElement, frame: CGRect) {
+    public init(
+        id: WindowID,
+        pid: pid_t,
+        axElement: AXUIElement,
+        frame: CGRect,
+        bundleIdentifier: String? = nil,
+        title: String = ""
+    ) {
         self.id = id
         self.pid = pid
         self.axElement = axElement
         self.frame = frame
+        self.bundleIdentifier = bundleIdentifier
+        self.title = title
     }
 }
 
@@ -199,8 +250,9 @@ public final class WindowDriver {
     private var positionChannels: [WindowID: WindowPositionChannel] = [:]
 
     /// Called on the main queue after a layout request finishes, with the
-    /// actual (app-clamped) sizes observed for the windows in that request.
-    public var onLayoutFinished: ((UInt64, [DriverFailure], [WindowID: CGSize]) -> Void)?
+    /// actual (app-clamped) sizes and read-back frames observed for the
+    /// windows in that request.
+    public var onLayoutFinished: ((UInt64, [DriverFailure], [WindowID: CGSize], [WindowID: CGRect]) -> Void)?
     /// Called on the main queue after a restore request finishes.
     public var onRestoreFinished: ((RestoreSummary) -> Void)?
 
@@ -282,7 +334,12 @@ public final class WindowDriver {
             case .layout(let request):
                 let result = executeLayout(request)
                 DispatchQueue.main.async { [weak self] in
-                    self?.onLayoutFinished?(request.revision, result.failures, result.sizes)
+                    self?.onLayoutFinished?(
+                        request.revision,
+                        result.failures,
+                        result.sizes,
+                        result.frames
+                    )
                 }
             case .restore(let request):
                 let summary = executeRestore(request)
@@ -345,6 +402,7 @@ public final class WindowDriver {
     private struct LayoutResult {
         let failures: [DriverFailure]
         let sizes: [WindowID: CGSize]
+        let frames: [WindowID: CGRect]
     }
 
     private func executeLayout(_ request: DriverRequest) -> LayoutResult {
@@ -353,13 +411,15 @@ public final class WindowDriver {
             if let widths = request.windowWidths, widths.count != request.windows.count {
                 return LayoutResult(
                     failures: [DriverFailure(windowID: nil, message: "Internal width count mismatch")],
-                    sizes: [:]
+                    sizes: [:],
+                    frames: [:]
                 )
             }
         } else if request.windows.count != request.placements.count {
             return LayoutResult(
                 failures: [DriverFailure(windowID: nil, message: "Internal layout count mismatch")],
-                sizes: [:]
+                sizes: [:],
+                frames: [:]
             )
         }
 
@@ -604,10 +664,28 @@ public final class WindowDriver {
         }
 
         var observedSizes: [WindowID: CGSize] = [:]
-        for (index, window) in request.windows.enumerated() {
+        var observedFrames: [WindowID: CGRect] = [:]
+        for (index, plan) in plans.enumerated() {
+            let window = plan.window
             observedSizes[window.id] = observedSizeArray[index]
+            let requestedFrame = CGRect(origin: plan.targetOrigin, size: plan.targetSize)
+            // Always read back actual frames. Prefer the channel's read-back
+            // from its last write; fall back to a fresh AX read. Reconcile
+            // currentOrigins/currentSizes to what the app actually accepted so
+            // the next transition starts from reality.
+            let channelFrame = plan.channel.actualFrame()
+            let actual = channelFrame ?? AXBridge.frame(window.axElement) ?? requestedFrame
+            observedFrames[window.id] = actual
+            currentOrigins[window.id] = actual.origin
+            currentSizes[window.id] = actual.size
+            LayoutTrace.log(
+                operation: request.animation.isAnimated ? "animate-layout" : "layout",
+                window: window,
+                requested: requestedFrame,
+                actual: actual
+            )
         }
-        return LayoutResult(failures: failures, sizes: observedSizes)
+        return LayoutResult(failures: failures, sizes: observedSizes, frames: observedFrames)
     }
 
     /// Slides every window from its start origin to its target origin.
@@ -938,16 +1016,32 @@ public final class WindowDriver {
                 continue
             }
 
-            let sizeResult = AXBridge.setSize(saved.axElement, saved.frame.size)
-            let positionResult = AXBridge.setPosition(saved.axElement, saved.frame.origin)
+            let outcome = AXBridge.applyFrame(saved.axElement, saved.frame, order: .sizeFirst)
+            let actual = outcome.actualFrame ?? saved.frame
+            LayoutTrace.log(
+                operation: "restore",
+                window: DriverWindow(
+                    id: saved.id,
+                    pid: saved.pid,
+                    axElement: saved.axElement,
+                    knownFrame: saved.frame,
+                    bundleIdentifier: saved.bundleIdentifier,
+                    title: saved.title
+                ),
+                requested: saved.frame,
+                actual: actual
+            )
 
-            if positionResult == .success {
+            if outcome.error == .success {
                 restored += 1
             } else {
                 failed += 1
-                let detail = sizeResult == .success
-                    ? "AX error \(positionResult.rawValue)"
-                    : "size error \(sizeResult.rawValue), position error \(positionResult.rawValue)"
+                let detail: String
+                if let sizeError = outcome.sizeError, sizeError != .success {
+                    detail = "size error \(sizeError.rawValue), position error \(outcome.positionError?.rawValue ?? 0)"
+                } else {
+                    detail = "AX error \(outcome.positionError?.rawValue ?? outcome.error.rawValue)"
+                }
                 failures.append(
                     DriverFailure(
                         windowID: saved.id,
@@ -1037,6 +1131,7 @@ private final class WindowPositionChannel {
     private var pendingWrite: FrameWrite?
     private var isSending = false
     private var lastError: AXError?
+    private var lastActualFrame: CGRect?
 
     init(element: AXUIElement, label: String) {
         self.element = element
@@ -1083,29 +1178,34 @@ private final class WindowPositionChannel {
             condition.unlock()
 
             let result: AXError
+            let actual: CGRect?
             if let size = write.size {
-                let positionResult = AXBridge.setPosition(currentElement, write.origin)
-                let sizeResult = AXBridge.setSize(currentElement, size)
-                // Some apps shift the origin while resizing; re-apply the
-                // position so the frame stays exactly where the layout expects.
-                let finalPositionResult = AXBridge.setPosition(currentElement, write.origin)
-                if positionResult != .success {
-                    result = positionResult
-                } else if sizeResult != .success {
-                    result = sizeResult
-                } else {
-                    result = finalPositionResult
-                }
+                let outcome = AXBridge.applyFrame(
+                    currentElement,
+                    CGRect(origin: write.origin, size: size),
+                    order: .positionFirst
+                )
+                result = outcome.error
+                actual = outcome.actualFrame
             } else {
                 result = AXBridge.setPosition(currentElement, write.origin)
+                actual = AXBridge.frame(currentElement)
             }
 
             condition.lock()
             // Clear the previous error on success so only the most recent
             // write decides whether the window settled.
             lastError = result == .success ? nil : result
+            lastActualFrame = actual
             condition.unlock()
         }
+    }
+
+    /// Actual frame read back after the channel's latest completed write.
+    func actualFrame() -> CGRect? {
+        condition.lock()
+        defer { condition.unlock() }
+        return lastActualFrame
     }
 
     /// Waits until the newest submitted write has been applied. A timed-out

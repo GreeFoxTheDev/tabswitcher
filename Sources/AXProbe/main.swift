@@ -199,7 +199,7 @@ final class RestoreWait {
 var currentLayoutWait: LayoutWait?
 var currentRestoreWait: RestoreWait?
 
-driver.onLayoutFinished = { _, layoutFailures, _ in
+driver.onLayoutFinished = { _, layoutFailures, _, _ in
     guard let wait = currentLayoutWait else { return }
     wait.failures = layoutFailures
     wait.done = true

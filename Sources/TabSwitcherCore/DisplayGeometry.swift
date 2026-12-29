@@ -13,9 +13,19 @@ public struct DisplayGeometry: Equatable, Sendable {
     /// How many points of a parked window remain visible at the screen edge.
     public let sliver: CGFloat
 
-    public init(usableFrame: CGRect, fullFrame: CGRect, sliver: CGFloat = 3) {
+    /// Backing scale of the display (2 for Retina, 1 for non-Retina). Used to
+    /// snap resting window edges to device pixels and eliminate 1 px seams.
+    public let backingScale: CGFloat
+
+    public init(
+        usableFrame: CGRect,
+        fullFrame: CGRect,
+        sliver: CGFloat = 3,
+        backingScale: CGFloat = 1
+    ) {
         self.usableFrame = usableFrame
         self.fullFrame = fullFrame
         self.sliver = max(0, sliver)
+        self.backingScale = max(0.5, backingScale)
     }
 }

@@ -2,6 +2,22 @@ import XCTest
 @testable import TabSwitcherCore
 
 final class AnimationCurveTests: XCTestCase {
+    func testCriticallyDampedSpringIsMonotonicAndSettles() {
+        var previous = 0.0
+        for step in 0...20 {
+            let p = AnimationSpring.criticallyDampedProgress(
+                elapsed: Double(step) / 20.0 * 0.24,
+                duration: 0.24
+            )
+            XCTAssertGreaterThanOrEqual(p, previous)
+            XCTAssertLessThanOrEqual(p, 1.0)
+            XCTAssertGreaterThanOrEqual(p, 0.0)
+            previous = p
+        }
+        XCTAssertGreaterThan(previous, 0.99)
+        XCTAssertEqual(AnimationSpring.criticallyDampedProgress(elapsed: 1, duration: 0), 1)
+    }
+
     func testInstantIsNeverAnimatedAndReportsComplete() {
         XCTAssertFalse(AnimationCurve.instant.isAnimated)
         XCTAssertEqual(AnimationCurve.instant.progress(at: 0), 1)

@@ -65,3 +65,19 @@ public struct AnimationCurve: Equatable, Sendable {
         start + (end - start) * progress(at: elapsed)
     }
 }
+
+/// Closed-form critically damped spring used by the compositor overlay. It has
+/// zero initial velocity, zero overshoot and settles to within ~0.3% at the end
+/// of the transition duration.
+public enum AnimationSpring {
+    public static func criticallyDampedProgress(
+        elapsed: TimeInterval,
+        duration: TimeInterval
+    ) -> Double {
+        guard duration > 0 else { return 1 }
+        let t = min(max(elapsed / duration, 0), 1)
+        // At t == duration, omega * t = 8 gives 1 - 9e^-8 ~= 0.997.
+        let x = 8.0 * t
+        return 1 - (1 + x) * exp(-x)
+    }
+}

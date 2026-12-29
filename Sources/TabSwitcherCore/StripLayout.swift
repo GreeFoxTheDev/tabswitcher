@@ -184,9 +184,10 @@ public enum StripLayoutEngine {
         let slotWidth = customSlotWidth ?? (usable.width / 2)
         let centeredY = usable.minY + (usable.height - height) / 2
 
+        let frame: CGRect
         switch placement {
         case .visible(let slotX):
-            return CGRect(
+            frame = CGRect(
                 x: slotX + (slotWidth - width) / 2,
                 y: centeredY,
                 width: width,
@@ -195,7 +196,7 @@ public enum StripLayoutEngine {
 
         case .parkedLeft:
             let visibleWidth = min(display.sliver, width)
-            return CGRect(
+            frame = CGRect(
                 x: usable.minX - width + visibleWidth,
                 y: centeredY,
                 width: width,
@@ -204,12 +205,13 @@ public enum StripLayoutEngine {
 
         case .parkedRight:
             let visibleWidth = min(display.sliver, width)
-            return CGRect(
+            frame = CGRect(
                 x: usable.maxX - visibleWidth,
                 y: centeredY,
                 width: width,
                 height: height
             )
         }
+        return frame.snappedToPixel(scale: display.backingScale)
     }
 }
