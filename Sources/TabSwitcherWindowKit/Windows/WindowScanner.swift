@@ -64,10 +64,20 @@ public struct FocusSnapshot {
 public struct ScanResult {
     public let windows: [WindowInfo]
     public let focus: FocusSnapshot
+    /// True when the active Space is a full-screen app Space. Full-screen
+    /// windows are deliberately excluded from `windows`; management mode uses
+    /// this to pause and preserve the desktop strip state instead of dropping
+    /// its windows when the active Space temporarily changes.
+    public let isFullScreenSpace: Bool
 
-    public init(windows: [WindowInfo], focus: FocusSnapshot) {
+    public init(
+        windows: [WindowInfo],
+        focus: FocusSnapshot,
+        isFullScreenSpace: Bool = false
+    ) {
         self.windows = windows
         self.focus = focus
+        self.isFullScreenSpace = isFullScreenSpace
     }
 }
 
@@ -109,6 +119,11 @@ public final class WindowScanner {
         let cgByPID = currentCGWindows(on: primaryFullFrame)
         var nextBindings: [WindowID: AXUIElement] = [:]
         var collected: [(info: WindowInfo, element: AXUIElement)] = []
+        // Fallback full-screen detection from CG frames in case an app's
+        // full-screen window is not exposed as a standard AX window.
+        var foundFullScreenWindow = cgByPID.values.contains { cgWindows in
+            cgWindows.contains { coversFullScreen($0.frame, fullFrame: primaryFullFrame) }
+        }
 
         for pid in cgByPID.keys.sorted() {
             guard let cgWindows = cgByPID[pid], !cgWindows.isEmpty else { continue }
@@ -156,6 +171,7 @@ public final class WindowScanner {
                 // including the menu-bar strip. This intentionally avoids the
                 // non-public AXFullScreen attribute.
                 if coversFullScreen(candidate.frame, fullFrame: primaryFullFrame) {
+                    foundFullScreenWindow = true
                     continue
                 }
 
@@ -190,7 +206,11 @@ public final class WindowScanner {
             return info
         }
 
-        return ScanResult(windows: windows, focus: focus)
+        return ScanResult(
+            windows: windows,
+            focus: focus,
+            isFullScreenSpace: foundFullScreenWindow
+        )
     }
 
     // MARK: Core Graphics

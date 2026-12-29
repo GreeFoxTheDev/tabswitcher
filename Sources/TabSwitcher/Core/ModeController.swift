@@ -35,6 +35,9 @@ final class ModeController {
     private(set) var geometry: DisplayGeometry?
     private(set) var sessionScreen: NSScreen?
     private(set) var lastStatusMessage: String?
+    /// True while the active Space is a full-screen app Space. The desktop
+    /// strip state is preserved and paused instead of being torn down.
+    private(set) var isFullScreenSpaceActive = false
 
     /// Set by the app from the "Animate transitions" preference. When false
     /// (or when Reduce Motion is enabled) all layouts are instant.
@@ -59,7 +62,11 @@ final class ModeController {
     var statusText: String {
         if isEntering { return "Scanning windows…" }
         if isActive {
-            return "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
+            let base = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
+            if isFullScreenSpaceActive {
+                return base + " — fullscreen Space is separate"
+            }
+            return base
         }
         return lastStatusMessage ?? "Ready"
     }
@@ -135,7 +142,7 @@ final class ModeController {
     }
 
     func focusLeft() {
-        guard isActive, order.count > 0 else { return }
+        guard isActive, !isFullScreenSpaceActive, order.count > 0 else { return }
         let previous = order.activeID
         order.focusLeft()
         guard order.activeID != previous else { return }
@@ -144,7 +151,7 @@ final class ModeController {
     }
 
     func focusRight() {
-        guard isActive, order.count > 0 else { return }
+        guard isActive, !isFullScreenSpaceActive, order.count > 0 else { return }
         let previous = order.activeID
         order.focusRight()
         guard order.activeID != previous else { return }
@@ -153,20 +160,21 @@ final class ModeController {
     }
 
     func moveLeft() {
-        guard isActive, order.moveActiveLeft() else { return }
+        guard isActive, !isFullScreenSpaceActive, order.moveActiveLeft() else { return }
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .reorder)
     }
 
     func moveRight() {
-        guard isActive, order.moveActiveRight() else { return }
+        guard isActive, !isFullScreenSpaceActive, order.moveActiveRight() else { return }
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .reorder)
     }
 
     /// Focuses a specific managed window, used by clicking a HUD tab.
     func focusWindow(_ id: WindowID) {
-        guard isActive, order.ids.contains(id), order.activeID != id else { return }
+        guard isActive, !isFullScreenSpaceActive,
+              order.ids.contains(id), order.activeID != id else { return }
         order.select(id)
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .focus)
@@ -184,7 +192,8 @@ final class ModeController {
     }
 
     private func resizeActiveWindow(by direction: Int) {
-        guard isActive, let geometry, let activeID = order.activeID else { return }
+        guard isActive, !isFullScreenSpaceActive,
+              let geometry, let activeID = order.activeID else { return }
         let usable = geometry.usableFrame
         let step = max(48, (usable.width * 0.05).rounded())
         let baseMin = min(usable.width, max(160, (usable.width * 0.15).rounded()))
@@ -264,6 +273,15 @@ final class ModeController {
             return
         }
 
+        if result.isFullScreenSpace {
+            geometry = nil
+            sessionScreen = nil
+            isFullScreenSpaceActive = false
+            lastStatusMessage = "A fullscreen Space is separate from the desktop. Switch to a desktop Space to start managing."
+            onStateChanged?()
+            return
+        }
+
         guard !result.windows.isEmpty else {
             geometry = nil
             sessionScreen = nil
@@ -295,6 +313,7 @@ final class ModeController {
         geometry = display.geometry
         sessionScreen = display.screen
         sessionID = UUID()
+        isFullScreenSpaceActive = false
         missingScanCounts.removeAll()
         snapshot = Snapshot(
             savedWindows: result.windows.map {
@@ -324,7 +343,7 @@ final class ModeController {
         guard isActive else { return }
         stopScanTimer()
 
-        let saved = snapshot?.savedWindows ?? []
+        let saved = restorableSavedWindows(snapshot?.savedWindows ?? [])
         let activeID = order.activeID
         let active = windows.first { $0.id == activeID }
         let activeApp = active.flatMap {
@@ -352,7 +371,7 @@ final class ModeController {
         guard isActive else { return }
         stopScanTimer()
 
-        let saved = snapshot?.savedWindows ?? []
+        let saved = restorableSavedWindows(snapshot?.savedWindows ?? [])
         let focus = snapshot?.focus ?? RestoreFocus(
             windowID: nil,
             focusedAX: nil,
@@ -408,7 +427,7 @@ final class ModeController {
         }
 
         stopScanTimer()
-        let saved = snapshot?.savedWindows ?? []
+        let saved = restorableSavedWindows(snapshot?.savedWindows ?? [])
         let focus = snapshot?.focus ?? RestoreFocus(
             windowID: nil,
             focusedAX: nil,
@@ -431,6 +450,7 @@ final class ModeController {
         order = StripOrder()
         geometry = nil
         sessionScreen = nil
+        isFullScreenSpaceActive = false
         ignoreObservedFocusUntil = .distantPast
         missingScanCounts.removeAll()
         windowWidths.removeAll()
@@ -479,7 +499,8 @@ final class ModeController {
     }
 
     private func pollWindowInteraction() {
-        guard isActive, !isEntering, !resizeCheckInFlight,
+        guard isActive, !isEntering, !isFullScreenSpaceActive,
+              !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
         let activeID = order.activeID
@@ -526,10 +547,21 @@ final class ModeController {
         session: UUID
     ) {
         resizeCheckInFlight = false
-        guard isActive, self.sessionID == session,
+        guard isActive, !isFullScreenSpaceActive,
+              self.sessionID == session,
               Date() >= ignoreObservedResizeUntil,
               let geometry else { return }
         let usable = geometry.usableFrame
+        let full = geometry.fullFrame
+        if observed.contains(where: { item in
+            guard let frame = item.frame else { return false }
+            return Self.coversFullScreen(frame, fullFrame: full)
+        }) {
+            // A managed window just went full-screen before the next scan saw
+            // the new Space. Pause immediately and keep the desktop state.
+            pauseForFullScreenSpace()
+            return
+        }
         let cursor = cursorInAXCoordinates()
 
         struct Adoption {
@@ -638,6 +670,22 @@ final class ModeController {
         guard AXIsProcessTrusted() else {
             abortForPermissionLoss()
             return
+        }
+
+        // A full-screen Space is treated as a separate desktop: freeze the
+        // strip state (order, widths, snapshot and window list) instead of
+        // removing windows that are only hidden on another Space. Scans keep
+        // running so returning to a desktop Space resumes immediately.
+        if result.isFullScreenSpace {
+            if !isFullScreenSpaceActive {
+                pauseForFullScreenSpace()
+            }
+            return
+        }
+        if isFullScreenSpaceActive {
+            isFullScreenSpaceActive = false
+            missingScanCounts.removeAll()
+            onStateChanged?()
         }
 
         let scanByID = Dictionary(uniqueKeysWithValues: result.windows.map { ($0.id, $0) })
@@ -800,6 +848,38 @@ final class ModeController {
         } else {
             // Metadata (titles, frames) may have changed even when order did not.
             onStateChanged?()
+        }
+    }
+
+    // MARK: Full-screen Space isolation
+
+    private func pauseForFullScreenSpace() {
+        guard !isFullScreenSpaceActive else { return }
+        isFullScreenSpaceActive = true
+        missingScanCounts.removeAll()
+        resizeCheckInFlight = false
+        onStateChanged?()
+    }
+
+    private static func coversFullScreen(_ frame: CGRect, fullFrame: CGRect) -> Bool {
+        let tolerance: CGFloat = 4
+        return frame.minX <= fullFrame.minX + tolerance &&
+            frame.minY <= fullFrame.minY + tolerance &&
+            frame.maxX >= fullFrame.maxX - tolerance &&
+            frame.maxY >= fullFrame.maxY - tolerance
+    }
+
+    /// Full-screen windows are left untouched when management exits from a
+    /// full-screen Space; desktop windows still get their saved frames back.
+    private func restorableSavedWindows(_ saved: [SavedWindowState]) -> [SavedWindowState] {
+        guard isFullScreenSpaceActive, let fullFrame = geometry?.fullFrame else {
+            return saved
+        }
+        return saved.filter { item in
+            guard let frame = WindowGeometryProbe.frame(of: item.axElement) else {
+                return true
+            }
+            return !Self.coversFullScreen(frame, fullFrame: fullFrame)
         }
     }
 

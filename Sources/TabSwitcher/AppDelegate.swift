@@ -273,7 +273,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // only while management mode is active.
         hotKeys?.setManagementEnabled(modeController.isActive)
 
-        if preferences.showHUD, modeController.isActive {
+        if preferences.showHUD, modeController.isActive,
+           !modeController.isFullScreenSpaceActive {
             hud.update(
                 items: modeController.hudItems,
                 screen: modeController.sessionScreen,

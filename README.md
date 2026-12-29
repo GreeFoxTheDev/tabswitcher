@@ -188,6 +188,17 @@ Notes:
   restores synchronously if a session is still active.
 - If permission is revoked mid-session, mode stops without restoring (restoration
   requires the same permission) and the setup window explains what happened.
+- **Full-screen Spaces are kept separate.** When the active Space becomes a
+  full-screen app, management mode stays active but pauses: the desktop strip
+  state (window list, order, saved snapshot, widths and active window) is
+  preserved instead of removing windows that are hidden on another Space. The
+  full-screen window is not added to the strip, the HUD hides while the
+  full-screen Space is active, and focus/move/resize shortcuts are ignored
+  there; scanning keeps running and returning to a desktop Space resumes the
+  same state. Entering mode while a full-screen Space is active shows a notice
+  instead of creating an empty session. Exiting from a full-screen Space skips
+  restoring windows that are currently full-screen while still restoring the
+  desktop windows.
 
 ### Which windows are eligible
 
@@ -303,10 +314,12 @@ a window is opening, closing or animating, so TabSwitcher matches them:
 6. Titles shown in the HUD/status come from AX, not CG (CG titles are optional and
    often absent without Screen Recording access).
 
-The full-screen heuristic is geometric: if the AX frame covers the entire primary
-display frame including the menu-bar area (within 4 pt), it is treated as a
-full-screen window and excluded. Native full-screen windows live on a separate
-Space, so they also do not appear in CG's on-screen/current-Space list.
+The full-screen heuristic is geometric: if the AX or CG frame covers the entire
+primary display frame including the menu-bar area (within 4 pt), it is treated as
+a full-screen window and excluded, and the scan reports that the active Space is
+a full-screen Space. Native full-screen windows live on a separate Space, so
+they also do not appear in CG's on-screen/current-Space list. A full-screen
+Space pauses an active session without discarding its desktop windows.
 
 ## Driving windows safely
 
@@ -362,8 +375,9 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 ## Limitations and known constraints
 
 - **Primary display only.** The carousel uses `NSScreen.screens.first`; other
-  displays are neither laid out nor scanned. Windows on other Spaces are excluded
-  by design (current-Space management only).
+  displays are neither laid out nor scanned. Windows on normal other Spaces are
+  excluded by design (current-Space management only); an active full-screen Space
+  pauses the session and preserves the desktop window state until you return.
 - **One display at a time, no cross-display moves.** This is an intentional MVP
   boundary.
 - **App size limits are respected, not overridden.** A window that clamps to a
@@ -372,7 +386,8 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
   differ from the saved frame only if the app itself refuses the saved geometry.
 - **Full-screen detection is heuristic.** It uses the public "covers the full
   display including menu bar" test instead of the undocumented `AXFullScreen`
-  attribute.
+  attribute. Full-screen Spaces pause rather than extend the managed strip; the
+  full-screen window itself is left untouched.
 - **Other window managers can fight TabSwitcher.** Tools that continuously tile or
   relocate windows (yabai, Rift, native tiling, etc.) may immediately override
   TabSwitcher's frames or steal activation; behavior alongside them is not
