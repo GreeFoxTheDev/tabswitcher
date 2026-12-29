@@ -127,6 +127,8 @@ final class ModeController {
         /// switched to another Space, a full-screen Space, or Cmd+Tabbed to a
         /// window on another Space.
         let dormantIDs: Set<WindowID>
+        /// Managed windows confirmed gone from CG's all-window list.
+        let confirmedClosedIDs: Set<WindowID>
     }
 
     private var snapshot: Snapshot?
@@ -139,6 +141,7 @@ final class ModeController {
     /// slow full scan can never delay neighbour updates during a drag.
     private let interactionQueue = DispatchQueue(label: "com.tabswitcher.window-interaction", qos: .userInteractive)
     private let driver = WindowDriver()
+    private let closeMonitor = WindowCloseMonitor()
     private let snapshotCache = WindowSnapshotCache()
     private let slideOverlay = SlideOverlayController()
     private var overlayTransitionActive = false
@@ -162,6 +165,7 @@ final class ModeController {
     private var missingScanCounts: [WindowID: Int] = [:]
 
     private var workspaceObserver: NSObjectProtocol?
+    private var terminationObserver: NSObjectProtocol?
 
     init() {
         driver.onLayoutFinished = { [weak self] revision, failures, sizes, frames in
@@ -175,6 +179,9 @@ final class ModeController {
         driver.onRestoreFinished = { [weak self] summary in
             self?.restoreFinished(summary)
         }
+        closeMonitor.onWindowDestroyed = { [weak self] id in
+            self?.handleClosedWindows([id])
+        }
         // Cmd+Tab / app activation changes should start the same smooth
         // overlay slide immediately instead of waiting for the 300 ms scan.
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -184,12 +191,27 @@ final class ModeController {
         ) { [weak self] _ in
             self?.handleExternalActivation()
         }
+        // Cmd+Q / app termination removes all windows of that process at once,
+        // even while paused in another Space.
+        terminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
+                as? NSRunningApplication else { return }
+            self?.handleApplicationTerminated(pid: app.processIdentifier)
+        }
     }
 
     deinit {
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
+        if let terminationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(terminationObserver)
+        }
+        closeMonitor.sync([])
     }
 
     // MARK: Hotkey entry points
@@ -382,6 +404,7 @@ final class ModeController {
             )
         }
         order = StripOrder(ids: ids, activeID: activeID)
+        syncCloseMonitor()
         windowWidths = Dictionary(
             uniqueKeysWithValues: ids.map { ($0, display.geometry.usableFrame.width / 2) }
         )
@@ -546,6 +569,7 @@ final class ModeController {
         windowWidths.removeAll()
         effectiveMinWidths.removeAll()
         effectiveMaxWidths.removeAll()
+        closeMonitor.sync([])
     }
 
     // MARK: Periodic scan
@@ -746,15 +770,24 @@ final class ModeController {
             let result = self.scanner.scan(primaryFullFrame: fullFrame)
             let visibleIDs = Set(result.windows.map(\.id))
             var dormant = Set<WindowID>()
+            var confirmedClosed = Set<WindowID>()
             for item in managedSnapshot where !visibleIDs.contains(item.id) {
-                // Still exists in CG's all-window list and is not minimized:
-                // it is on another Space / full-screen Space, not gone.
-                guard result.existingWindowIDs.contains(item.id) else { continue }
+                // Missing from CG's all-window list: definitely closed.
+                guard result.existingWindowIDs.contains(item.id) else {
+                    confirmedClosed.insert(item.id)
+                    continue
+                }
+                // Still exists elsewhere and is not minimized: it is on
+                // another Space / full-screen Space, not gone.
                 if !WindowGeometryProbe.isMinimized(item.element) {
                     dormant.insert(item.id)
                 }
             }
-            let outcome = ScanOutcome(result: result, dormantIDs: dormant)
+            let outcome = ScanOutcome(
+                result: result,
+                dormantIDs: dormant,
+                confirmedClosedIDs: confirmedClosed
+            )
             DispatchQueue.main.async {
                 guard self.activeScanToken == token else { return }
                 self.activeScanToken = nil
@@ -786,7 +819,19 @@ final class ModeController {
         // visible means the active desktop is not the session's desktop.
         // Freeze the strip state instead of removing windows hidden by the
         // Space switch; scans keep running so returning resumes immediately.
+        let confirmedClosed = outcome.confirmedClosedIDs.intersection(Set(order.ids))
         if result.isFullScreenSpace || (visibleManagedCount == 0 && hasDormantManaged) {
+            // Closed-window cleanup runs even while paused in another Space.
+            if !confirmedClosed.isEmpty {
+                pruneClosedWindows(confirmedClosed)
+                syncCloseMonitor()
+                if order.ids.isEmpty {
+                    finishBecauseNoWindowsRemain()
+                    return
+                }
+                ensureVisibleActiveSelection()
+                onStateChanged?()
+            }
             pauseForOtherSpace()
             return
         }
@@ -853,6 +898,9 @@ final class ModeController {
                 missingScanCounts[id] = nil
             } else if scanByID[id] != nil {
                 missingScanCounts[id] = nil
+            } else if outcome.confirmedClosedIDs.contains(id) {
+                // Confirmed gone from CG's all-window list: no two-scan wait.
+                removedIDs.append(id)
             } else {
                 let misses = (missingScanCounts[id] ?? 0) + 1
                 missingScanCounts[id] = misses
@@ -869,10 +917,7 @@ final class ModeController {
         if !removedIDs.isEmpty {
             let previousActiveID = order.activeID
             let activeWasRemoved = previousActiveID.map { removedIDs.contains($0) } ?? false
-            for id in removedIDs {
-                order.remove(id)
-                missingScanCounts[id] = nil
-            }
+            pruneClosedWindows(Set(removedIDs))
             structureChanged = true
 
             if order.ids.isEmpty {
@@ -880,6 +925,7 @@ final class ModeController {
                 return
             }
             if activeWasRemoved {
+                ensureVisibleActiveSelection()
                 shouldFocus = true
             }
         }
@@ -945,6 +991,7 @@ final class ModeController {
         }
 
         windows = rebuilt
+        syncCloseMonitor()
 
         // Window widths follow window identity: keep resized widths for
         // surviving windows, initialize new ones, and forget removed ones.
@@ -1011,15 +1058,105 @@ final class ModeController {
     /// Full-screen windows are left untouched when management exits from a
     /// full-screen Space; desktop windows still get their saved frames back.
     private func restorableSavedWindows(_ saved: [SavedWindowState]) -> [SavedWindowState] {
-        guard isSpacePaused || !dormantIDs.isEmpty,
-              let fullFrame = geometry?.fullFrame else {
-            return saved
-        }
+        let fullFrame = geometry?.fullFrame
+        let filterFullScreen = isSpacePaused || !dormantIDs.isEmpty
         return saved.filter { item in
-            guard let frame = WindowGeometryProbe.frame(of: item.axElement) else {
+            // Silently exclude windows that were closed (AX element no longer
+            // a window) so restore doesn't count them as failures.
+            guard WindowGeometryProbe.isWindow(item.axElement) else { return false }
+            guard filterFullScreen, let fullFrame,
+                  let frame = WindowGeometryProbe.frame(of: item.axElement) else {
                 return true
             }
             return !Self.coversFullScreen(frame, fullFrame: fullFrame)
+        }
+    }
+
+    // MARK: Window close handling
+
+    private func syncCloseMonitor() {
+        closeMonitor.sync(windows.map {
+            WindowCloseMonitor.Target(id: $0.id, pid: $0.pid, element: $0.axElement)
+        })
+    }
+
+    @discardableResult
+    private func pruneClosedWindows(_ ids: Set<WindowID>) -> Bool {
+        let targets = ids.filter { id in
+            order.ids.contains(id)
+                || snapshot?.savedWindows.contains(where: { $0.id == id }) == true
+        }
+        guard !targets.isEmpty else { return false }
+        for id in targets {
+            order.remove(id)
+            missingScanCounts.removeValue(forKey: id)
+            dormantIDs.remove(id)
+            windowWidths.removeValue(forKey: id)
+            effectiveMinWidths.removeValue(forKey: id)
+            effectiveMaxWidths.removeValue(forKey: id)
+            snapshotCache.remove(id)
+        }
+        if snapshot != nil {
+            snapshot!.savedWindows.removeAll { targets.contains($0.id) }
+        }
+        windows.removeAll { targets.contains($0.id) }
+        return true
+    }
+
+    /// If the active window ended up dormant after a close, pick the first
+    /// visible window so layout/focus always target something on-screen.
+    private func ensureVisibleActiveSelection() {
+        guard let active = order.activeID, dormantIDs.contains(active) else { return }
+        if let first = visibleIDsInOrder.first {
+            order.select(first)
+        }
+    }
+
+    private func handleClosedWindows(_ ids: Set<WindowID>) {
+        guard isActive else { return }
+        let targets = ids.intersection(Set(order.ids))
+        guard !targets.isEmpty else { return }
+        let previousActiveID = order.activeID
+        let activeWasRemoved = previousActiveID.map(targets.contains) ?? false
+        let wasOverlay = overlayTransitionActive
+        if wasOverlay {
+            // Closed window during an active slide: cancel immediately and
+            // reflow the survivors without waiting for commit.
+            applyOverlayFramesToModel()
+            cancelOverlayForInstantLayout()
+        }
+        pruneClosedWindows(targets)
+        syncCloseMonitor()
+        if order.ids.isEmpty {
+            finishBecauseNoWindowsRemain()
+            return
+        }
+        if activeWasRemoved {
+            ensureVisibleActiveSelection()
+        }
+        if isSpacePaused {
+            onStateChanged?()
+            return
+        }
+        if visibleIDsInOrder.isEmpty, !dormantIDs.isEmpty {
+            pauseForOtherSpace()
+            return
+        }
+        submitLayout(
+            focus: activeWasRemoved,
+            animation: wasOverlay ? .instant : .update,
+            guardResize: true
+        )
+    }
+
+    private func handleApplicationTerminated(pid: pid_t) {
+        guard isActive else { return }
+        let ids = Set(windows.filter { $0.pid == pid }.map(\.id))
+        if !ids.isEmpty {
+            handleClosedWindows(ids)
+        } else if snapshot != nil {
+            // Sweep stale snapshot references for an already-absent app.
+            snapshot!.savedWindows.removeAll { $0.pid == pid }
         }
     }
 

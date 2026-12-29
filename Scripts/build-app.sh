@@ -12,10 +12,12 @@ cd "$ROOT"
 swift build -c "$CONFIG" --product "$APP_NAME"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
-rm -rf "$APP"
+# Remove any previous bundles/products so only one clean app is produced.
+rm -rf "$BUILD_DIR"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # Default to an ad-hoc signature for local development. Set SIGN_IDENTITY to a

@@ -13,6 +13,10 @@ public enum WindowGeometryProbe {
 
     /// Currently focused window of the frontmost (or system-focused) app.
     /// Used by the fast external-activation hook for Cmd+Tab / app switches.
+    public static func isWindow(_ element: AXUIElement) -> Bool {
+        AXBridge.string(element, kAXRoleAttribute as CFString) == (kAXWindowRole as String)
+    }
+
     public static func focusedWindow() -> AXUIElement? {
         if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            let window = AXBridge.focusedWindow(pid: front) {

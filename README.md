@@ -125,9 +125,16 @@ Notes:
   macOS focused it. If the focused window closes while another new window is
   present, the new active window is focused.
 - **Closed or minimized windows** are removed after two consecutive scans agree
-  (so one transient AX timeout cannot eject a window). The gap closes; if the
-  removed window was active, its right neighbor becomes active, or the left
-  neighbor when it was last.
+  for ambiguous misses, but confirmed closures are immediate: `AXObserver`
+  window-destroyed notifications handle `Cmd+W`, `NSWorkspace` app-termination
+  notifications handle `Cmd+Q` (all windows of that process), and CG's
+  all-window list confirms disappearance in one scan. Closed windows are pruned
+  from the live strip, widths, dormant set and saved snapshot even while paused
+  in another Space, and are silently excluded from restore counts/errors. If a
+  window closes during an active overlay slide, the slide is cancelled and the
+  surviving windows reflow immediately; if the last window closes, management
+  mode exits cleanly. The gap closes; if the removed window was active, its
+  right neighbor becomes active, or the left neighbor when it was last.
 - **External focus** on a managed window (for example a click) is adopted after a
   1 s guard period following our own focus commands.
 - Sizes are normalized once per window per session; if a window's size changes

@@ -18,11 +18,10 @@ struct OnboardingView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 14) {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 30, weight: .regular))
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
                     .frame(width: 52, height: 52)
-                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .foregroundStyle(Color.accentColor)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("TabSwitcher")

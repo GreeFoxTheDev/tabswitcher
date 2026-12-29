@@ -8,6 +8,10 @@
     <string>TabSwitcher</string>
     <key>CFBundleExecutable</key>
     <string>TabSwitcher</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.tabswitcher.TabSwitcher</string>
     <key>CFBundleInfoDictionaryVersion</key>

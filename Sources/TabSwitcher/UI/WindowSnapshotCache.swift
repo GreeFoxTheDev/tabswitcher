@@ -58,6 +58,12 @@ final class WindowSnapshotCache {
         lock.unlock()
     }
 
+    func remove(_ id: WindowID) {
+        lock.lock()
+        images.removeValue(forKey: id)
+        lock.unlock()
+    }
+
     func prefetch(windows: [SnapshotWindow], geometry: DisplayGeometry, screen: NSScreen) {
         guard isAuthorized, !windows.isEmpty else { return }
         let displayID = (screen.deviceDescription[

@@ -17,6 +17,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Enforce a single running instance even if the binary is launched
+        // directly or an older copy is still running from a previous build.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            let others = NSRunningApplication
+                .runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ownPID && !$0.isTerminated }
+            if !others.isEmpty {
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
         modeController.animationsEnabled = preferences.animationsEnabled
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
         modeController.animationCrossfadeDuration =
