@@ -6,6 +6,10 @@ public enum WindowGeometryProbe {
     public static func frame(of element: AXUIElement) -> CGRect? {
         AXBridge.frame(element)
     }
+
+    public static func isMinimized(_ element: AXUIElement) -> Bool {
+        AXBridge.bool(element, kAXMinimizedAttribute as CFString) == true
+    }
 }
 
 /// Thin, typed wrapper around the Accessibility C API.

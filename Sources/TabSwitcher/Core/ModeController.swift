@@ -35,9 +35,15 @@ final class ModeController {
     private(set) var geometry: DisplayGeometry?
     private(set) var sessionScreen: NSScreen?
     private(set) var lastStatusMessage: String?
-    /// True while the active Space is a full-screen app Space. The desktop
-    /// strip state is preserved and paused instead of being torn down.
-    private(set) var isFullScreenSpaceActive = false
+    /// True while the active Space does not show **any** managed desktop
+    /// window (a full-screen Space, another desktop Space, or Cmd+Tab
+    /// switching to a window on another Space). The strip state is preserved
+    /// and paused instead of being torn down.
+    private(set) var isSpacePaused = false
+    /// Managed windows that still exist but are on another Space (usually a
+    /// full-screen Space). They stay in the session order and state, but are
+    /// hidden from the active strip and never moved while dormant.
+    private var dormantIDs: Set<WindowID> = []
 
     /// Set by the app from the "Animate transitions" preference. When false
     /// (or when Reduce Motion is enabled) all layouts are instant.
@@ -59,24 +65,39 @@ final class ModeController {
     private var effectiveMinWidths: [WindowID: CGFloat] = [:]
     private var effectiveMaxWidths: [WindowID: CGFloat] = [:]
 
+    /// IDs visible on the active Space, in carousel order.
+    private var visibleIDsInOrder: [WindowID] {
+        order.ids.filter { !dormantIDs.contains($0) }
+    }
+
+    /// Managed windows on the active Space, in carousel order.
+    private var visibleWindows: [ManagedWindow] {
+        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        return visibleIDsInOrder.compactMap { byID[$0] }
+    }
+
     var statusText: String {
         if isEntering { return "Scanning windows…" }
         if isActive {
-            let base = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
-            if isFullScreenSpaceActive {
-                return base + " — fullscreen Space is separate"
+            let count = visibleWindows.count
+            let base = "Managing \(count) window\(count == 1 ? "" : "s")"
+            if isSpacePaused {
+                return base + " — paused on another Space"
+            }
+            if count < order.count {
+                return base + " (\(order.count - count) on another Space)"
             }
             return base
         }
         return lastStatusMessage ?? "Ready"
     }
 
-    /// Items in carousel order. Empty while not managing.
+    /// Items in carousel order on the active Space. Empty while not managing.
     var hudItems: [HUDItem] {
         guard isActive else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
         let activeID = order.activeID
-        return order.ids.compactMap { id in
+        return visibleIDsInOrder.compactMap { id in
             guard let window = byID[id] else { return nil }
             return HUDItem(
                 id: id.description,
@@ -94,6 +115,15 @@ final class ModeController {
     private struct Snapshot {
         var savedWindows: [SavedWindowState]
         let focus: RestoreFocus
+    }
+
+    private struct ScanOutcome {
+        let result: ScanResult
+        /// Managed windows that still exist (are not minimized or closed) but
+        /// are not visible on the active Space, for example because the user
+        /// switched to another Space, a full-screen Space, or Cmd+Tabbed to a
+        /// window on another Space.
+        let dormantIDs: Set<WindowID>
     }
 
     private var snapshot: Snapshot?
@@ -142,39 +172,52 @@ final class ModeController {
     }
 
     func focusLeft() {
-        guard isActive, !isFullScreenSpaceActive, order.count > 0 else { return }
-        let previous = order.activeID
-        order.focusLeft()
-        guard order.activeID != previous else { return }
-        syncWindowsWithOrder()
-        submitLayout(focus: true, animation: .focus)
+        focusVisible(by: -1)
     }
 
     func focusRight() {
-        guard isActive, !isFullScreenSpaceActive, order.count > 0 else { return }
-        let previous = order.activeID
-        order.focusRight()
-        guard order.activeID != previous else { return }
+        focusVisible(by: 1)
+    }
+
+    private func focusVisible(by offset: Int) {
+        guard isActive, !isSpacePaused else { return }
+        let visible = visibleIDsInOrder
+        guard visible.count > 0 else { return }
+        let current = order.activeID.flatMap { visible.contains($0) ? $0 : nil } ?? visible[0]
+        guard let index = visible.firstIndex(of: current) else { return }
+        let target = visible[(index + offset + visible.count) % visible.count]
+        guard target != order.activeID else { return }
+        order.select(target)
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .focus)
     }
 
     func moveLeft() {
-        guard isActive, !isFullScreenSpaceActive, order.moveActiveLeft() else { return }
-        syncWindowsWithOrder()
-        submitLayout(focus: true, animation: .reorder)
+        moveVisibleActive(by: -1)
     }
 
     func moveRight() {
-        guard isActive, !isFullScreenSpaceActive, order.moveActiveRight() else { return }
+        moveVisibleActive(by: 1)
+    }
+
+    private func moveVisibleActive(by offset: Int) {
+        guard isActive, !isSpacePaused else { return }
+        let visible = visibleIDsInOrder
+        guard let active = order.activeID,
+              let index = visible.firstIndex(of: active) else { return }
+        let targetIndex = index + offset
+        guard visible.indices.contains(targetIndex) else { return }
+        let neighbor = visible[targetIndex]
+        guard order.swap(active, neighbor) else { return }
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .reorder)
     }
 
     /// Focuses a specific managed window, used by clicking a HUD tab.
     func focusWindow(_ id: WindowID) {
-        guard isActive, !isFullScreenSpaceActive,
-              order.ids.contains(id), order.activeID != id else { return }
+        guard isActive, !isSpacePaused,
+              order.ids.contains(id), !dormantIDs.contains(id),
+              order.activeID != id else { return }
         order.select(id)
         syncWindowsWithOrder()
         submitLayout(focus: true, animation: .focus)
@@ -192,7 +235,7 @@ final class ModeController {
     }
 
     private func resizeActiveWindow(by direction: Int) {
-        guard isActive, !isFullScreenSpaceActive,
+        guard isActive, !isSpacePaused,
               let geometry, let activeID = order.activeID else { return }
         let usable = geometry.usableFrame
         let step = max(48, (usable.width * 0.05).rounded())
@@ -276,7 +319,7 @@ final class ModeController {
         if result.isFullScreenSpace {
             geometry = nil
             sessionScreen = nil
-            isFullScreenSpaceActive = false
+            isSpacePaused = false
             lastStatusMessage = "A fullscreen Space is separate from the desktop. Switch to a desktop Space to start managing."
             onStateChanged?()
             return
@@ -313,7 +356,7 @@ final class ModeController {
         geometry = display.geometry
         sessionScreen = display.screen
         sessionID = UUID()
-        isFullScreenSpaceActive = false
+        isSpacePaused = false
         missingScanCounts.removeAll()
         snapshot = Snapshot(
             savedWindows: result.windows.map {
@@ -450,9 +493,10 @@ final class ModeController {
         order = StripOrder()
         geometry = nil
         sessionScreen = nil
-        isFullScreenSpaceActive = false
+        isSpacePaused = false
         ignoreObservedFocusUntil = .distantPast
         missingScanCounts.removeAll()
+        dormantIDs.removeAll()
         windowWidths.removeAll()
         effectiveMinWidths.removeAll()
         effectiveMaxWidths.removeAll()
@@ -499,7 +543,7 @@ final class ModeController {
     }
 
     private func pollWindowInteraction() {
-        guard isActive, !isEntering, !isFullScreenSpaceActive,
+        guard isActive, !isEntering, !isSpacePaused,
               !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
@@ -513,7 +557,7 @@ final class ModeController {
         // partially visible/edge windows resizable with the mouse.
         var candidates: [(id: WindowID, element: AXUIElement)] = []
         candidates.reserveCapacity(2)
-        for window in windows {
+        for window in visibleWindows {
             var include = window.id == activeID
             if !include, let cursor, window.frame.width > 0, window.frame.height > 0 {
                 let nearEdge = abs(cursor.x - window.frame.minX) <= edgeHotZone
@@ -547,7 +591,7 @@ final class ModeController {
         session: UUID
     ) {
         resizeCheckInFlight = false
-        guard isActive, !isFullScreenSpaceActive,
+        guard isActive, !isSpacePaused,
               self.sessionID == session,
               Date() >= ignoreObservedResizeUntil,
               let geometry else { return }
@@ -559,7 +603,7 @@ final class ModeController {
         }) {
             // A managed window just went full-screen before the next scan saw
             // the new Space. Pause immediately and keep the desktop state.
-            pauseForFullScreenSpace()
+            pauseForOtherSpace()
             return
         }
         let cursor = cursorInAXCoordinates()
@@ -573,10 +617,11 @@ final class ModeController {
         }
 
         var adoption: Adoption?
+        let activeWindows = visibleWindows
         for item in observed {
             guard let frame = item.frame,
-                  let index = order.ids.firstIndex(of: item.id),
-                  let window = windows.first(where: { $0.id == item.id }) else { continue }
+                  let index = activeWindows.firstIndex(where: { $0.id == item.id }) else { continue }
+            let window = activeWindows[index]
             let observedWidth = min(max(frame.width, 80), usable.width)
             let knownWidth = windowWidths[item.id] ?? (usable.width / 2)
             let widthChanged = abs(observedWidth - knownWidth) > 1.5
@@ -647,10 +692,22 @@ final class ModeController {
         activeScanToken = token
         let scanRevision = revision
         let fullFrame = geometry.fullFrame
+        let managedSnapshot = windows.map { (id: $0.id, element: $0.axElement) }
 
         scannerQueue.async { [weak self] in
             guard let self else { return }
             let result = self.scanner.scan(primaryFullFrame: fullFrame)
+            let visibleIDs = Set(result.windows.map(\.id))
+            var dormant = Set<WindowID>()
+            for item in managedSnapshot where !visibleIDs.contains(item.id) {
+                // Still exists in CG's all-window list and is not minimized:
+                // it is on another Space / full-screen Space, not gone.
+                guard result.existingWindowIDs.contains(item.id) else { continue }
+                if !WindowGeometryProbe.isMinimized(item.element) {
+                    dormant.insert(item.id)
+                }
+            }
+            let outcome = ScanOutcome(result: result, dormantIDs: dormant)
             DispatchQueue.main.async {
                 guard self.activeScanToken == token else { return }
                 self.activeScanToken = nil
@@ -660,36 +717,61 @@ final class ModeController {
                       self.geometry?.fullFrame == fullFrame else {
                     return
                 }
-                self.processScan(result)
+                self.processScan(outcome)
             }
         }
     }
 
-    private func processScan(_ result: ScanResult) {
+    private func processScan(_ outcome: ScanOutcome) {
+        let result = outcome.result
         guard isActive else { return }
         guard AXIsProcessTrusted() else {
             abortForPermissionLoss()
             return
         }
 
-        // A full-screen Space is treated as a separate desktop: freeze the
-        // strip state (order, widths, snapshot and window list) instead of
-        // removing windows that are only hidden on another Space. Scans keep
-        // running so returning to a desktop Space resumes immediately.
-        if result.isFullScreenSpace {
-            if !isFullScreenSpaceActive {
-                pauseForFullScreenSpace()
-            }
-            return
-        }
-        if isFullScreenSpaceActive {
-            isFullScreenSpaceActive = false
-            missingScanCounts.removeAll()
-            onStateChanged?()
-        }
-
         let scanByID = Dictionary(uniqueKeysWithValues: result.windows.map { ($0.id, $0) })
         let currentByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let visibleManagedCount = order.ids.filter { scanByID[$0] != nil }.count
+        let hasDormantManaged = outcome.dormantIDs.contains { order.ids.contains($0) }
+
+        // A full-screen Space or a Space with none of the managed windows
+        // visible means the active desktop is not the session's desktop.
+        // Freeze the strip state instead of removing windows hidden by the
+        // Space switch; scans keep running so returning resumes immediately.
+        if result.isFullScreenSpace || (visibleManagedCount == 0 && hasDormantManaged) {
+            pauseForOtherSpace()
+            return
+        }
+        let wasPaused = isSpacePaused
+        if wasPaused {
+            isSpacePaused = false
+            missingScanCounts.removeAll()
+        }
+
+        var structureChanged = false
+        var shouldFocus = false
+        let newDormant = Set(order.ids.filter { outcome.dormantIDs.contains($0) })
+        if newDormant != dormantIDs {
+            dormantIDs = newDormant
+            structureChanged = true
+        }
+        // If the active window went to another Space, pick a visible window
+        // (preferring whatever the user focused) so the remaining desktop
+        // windows stay usable.
+        if let active = order.activeID, dormantIDs.contains(active) {
+            let visibleIDs = order.ids.filter { !dormantIDs.contains($0) }
+            if let observed = result.focus.focusedWindowID, visibleIDs.contains(observed) {
+                order.select(observed)
+                shouldFocus = true
+            } else if let first = visibleIDs.first {
+                order.select(first)
+                // Leave focus with whatever app the user switched to (for
+                // example Finder via Cmd+Tab) instead of stealing it back.
+                shouldFocus = false
+            }
+            structureChanged = true
+        }
 
         // Adopt sizes changed outside our own animations (mouse dragging an
         // edge). The fast active-window monitor catches most drags; this also
@@ -708,7 +790,7 @@ final class ModeController {
                     resizeAdopted = true
                     if anchoredResizeX == nil {
                         anchoredResizeX = info.frame.minX
-                        anchoredResizeIndex = order.ids.firstIndex(of: info.id)
+                        anchoredResizeIndex = visibleIDsInOrder.firstIndex(of: info.id)
                     }
                 }
             }
@@ -716,10 +798,13 @@ final class ModeController {
 
         // Confirm disappearance over two consecutive scans. Core Graphics can
         // briefly omit a window and an app can briefly time out on AX; neither
-        // should eject a real window from the carousel.
+        // should eject a real window from the carousel. Dormant windows are
+        // on another Space and are preserved rather than removed.
         var removedIDs: [WindowID] = []
         for id in order.ids {
-            if scanByID[id] != nil {
+            if dormantIDs.contains(id) {
+                missingScanCounts[id] = nil
+            } else if scanByID[id] != nil {
                 missingScanCounts[id] = nil
             } else {
                 let misses = (missingScanCounts[id] ?? 0) + 1
@@ -733,9 +818,6 @@ final class ModeController {
         let added = result.windows
             .filter { currentByID[$0.id] == nil }
             .sorted(by: Self.sortByInitialPosition)
-
-        var structureChanged = false
-        var shouldFocus = false
 
         if !removedIDs.isEmpty {
             let previousActiveID = order.activeID
@@ -787,6 +869,7 @@ final class ModeController {
         if Date() >= ignoreObservedFocusUntil,
            let observed = result.focus.focusedWindowID,
            order.ids.contains(observed),
+           !dormantIDs.contains(observed),
            order.activeID != observed {
             order.select(observed)
             structureChanged = true
@@ -824,9 +907,15 @@ final class ModeController {
             windowWidths[info.id] = defaultWidth
         }
 
-        if structureChanged || resizeAdopted {
+        if wasPaused, !structureChanged, !resizeAdopted {
+            // Returning to the session Space: restore the preserved packed
+            // layout (a window may have been restored to a different frame by
+            // macOS after leaving full-screen).
+            submitLayout(focus: false, animation: .update, guardResize: true)
+        } else if structureChanged || resizeAdopted {
             if structureChanged {
-                lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s")"
+                let count = visibleWindows.count
+                lastStatusMessage = "Managing \(count) window\(count == 1 ? "" : "s")"
                 submitLayout(
                     focus: shouldFocus,
                     animation: .update,
@@ -851,11 +940,11 @@ final class ModeController {
         }
     }
 
-    // MARK: Full-screen Space isolation
+    // MARK: Space switch isolation
 
-    private func pauseForFullScreenSpace() {
-        guard !isFullScreenSpaceActive else { return }
-        isFullScreenSpaceActive = true
+    private func pauseForOtherSpace() {
+        guard !isSpacePaused else { return }
+        isSpacePaused = true
         missingScanCounts.removeAll()
         resizeCheckInFlight = false
         onStateChanged?()
@@ -872,7 +961,8 @@ final class ModeController {
     /// Full-screen windows are left untouched when management exits from a
     /// full-screen Space; desktop windows still get their saved frames back.
     private func restorableSavedWindows(_ saved: [SavedWindowState]) -> [SavedWindowState] {
-        guard isFullScreenSpaceActive, let fullFrame = geometry?.fullFrame else {
+        guard isSpacePaused || !dormantIDs.isEmpty,
+              let fullFrame = geometry?.fullFrame else {
             return saved
         }
         return saved.filter { item in
@@ -948,17 +1038,20 @@ final class ModeController {
         anchoredWindowIndex: Int?,
         animatesWindowResize: Bool
     ) -> DriverRequest? {
-        guard let geometry, let activeID = order.activeID,
-              let active = windows.first(where: { $0.id == activeID }) else {
+        let activeWindows = visibleWindows
+        guard let geometry,
+              let preferredActive = order.activeID,
+              let active = activeWindows.first(where: { $0.id == preferredActive })
+                ?? activeWindows.first else {
             return nil
         }
 
         revision &+= 1
-        let activeIndex = order.activeIndex ?? 0
+        let activeIndex = activeWindows.firstIndex(where: { $0.id == active.id }) ?? 0
         let defaultWidth = max(0, geometry.usableFrame.width / 2)
-        let widths = windows.map { windowWidths[$0.id] ?? defaultWidth }
+        let widths = activeWindows.map { windowWidths[$0.id] ?? defaultWidth }
 
-        let driverWindows = windows.map {
+        let driverWindows = activeWindows.map {
             DriverWindow(id: $0.id, pid: $0.pid, axElement: $0.axElement, knownFrame: $0.frame)
         }
         let focusWindow = focus
@@ -1018,7 +1111,8 @@ final class ModeController {
             windowWidths[id] = size.width
         }
         guard !failures.isEmpty else { return }
-        lastStatusMessage = "Managing \(windows.count) window\(windows.count == 1 ? "" : "s") — \(failures[0].message)"
+        let count = visibleWindows.count
+        lastStatusMessage = "Managing \(count) window\(count == 1 ? "" : "s") — \(failures[0].message)"
         onStateChanged?()
     }
 

@@ -270,11 +270,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         // Management-only hotkeys (H/L, Shift+H/L, Escape) are registered
-        // only while management mode is active.
-        hotKeys?.setManagementEnabled(modeController.isActive)
+        // only while management mode is active and on its own desktop Space.
+        // While paused in a full-screen/other Space they are unregistered so
+        // Escape and typing pass through to that app (for example Esc exits
+        // full-screen instead of cancelling TabSwitcher).
+        hotKeys?.setManagementEnabled(modeController.isActive && !modeController.isSpacePaused)
 
         if preferences.showHUD, modeController.isActive,
-           !modeController.isFullScreenSpaceActive {
+           !modeController.isSpacePaused {
             hud.update(
                 items: modeController.hudItems,
                 screen: modeController.sessionScreen,

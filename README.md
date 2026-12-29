@@ -188,17 +188,27 @@ Notes:
   restores synchronously if a session is still active.
 - If permission is revoked mid-session, mode stops without restoring (restoration
   requires the same permission) and the setup window explains what happened.
-- **Full-screen Spaces are kept separate.** When the active Space becomes a
-  full-screen app, management mode stays active but pauses: the desktop strip
-  state (window list, order, saved snapshot, widths and active window) is
-  preserved instead of removing windows that are hidden on another Space. The
-  full-screen window is not added to the strip, the HUD hides while the
-  full-screen Space is active, and focus/move/resize shortcuts are ignored
-  there; scanning keeps running and returning to a desktop Space resumes the
-  same state. Entering mode while a full-screen Space is active shows a notice
-  instead of creating an empty session. Exiting from a full-screen Space skips
-  restoring windows that are currently full-screen while still restoring the
-  desktop windows.
+- **Space switches preserve session state instead of ending it.** Detection
+  uses CG's all-window list plus AX minimized state to distinguish a window that
+  still exists on another Space/full-screen Space from one that closed or was
+  minimized.
+  - If the active Space shows **none** of the managed windows (for example a
+    full-screen app Space or another desktop Space after `Cmd+Tab`), the session
+    pauses: the HUD hides, management-only shortcuts including `Esc` are
+    unregistered so `Esc` passes through (for example to exit full-screen), and
+    the full strip state is frozen.
+  - If some managed windows are visible and others are on a full-screen/other
+    Space, the visible ones remain fully manageable. The hidden windows are kept
+    as **dormant** entries in the session order and snapshot, excluded from the
+    active strip/HUD/layout so they are never moved, and automatically rejoin
+    the strip when they return to the active Space. New windows on the other
+    Space are never added.
+  - Returning to the session desktop Space resumes immediately and re-applies
+    the packed layout (including windows restored to a different frame after
+    leaving full-screen). Entering mode while a full-screen Space is active shows
+    a notice instead of creating an empty session. Exiting from a full-screen
+    Space skips restoring windows that are currently full-screen while still
+    restoring the desktop windows.
 
 ### Which windows are eligible
 
@@ -375,9 +385,10 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 ## Limitations and known constraints
 
 - **Primary display only.** The carousel uses `NSScreen.screens.first`; other
-  displays are neither laid out nor scanned. Windows on normal other Spaces are
-  excluded by design (current-Space management only); an active full-screen Space
-  pauses the session and preserves the desktop window state until you return.
+  displays are neither laid out nor scanned. Windows on other Spaces are not
+  managed; switching to another Space (normal or full-screen, including via
+  `Cmd+Tab`) pauses the session and preserves the desktop window state until
+  you return.
 - **One display at a time, no cross-display moves.** This is an intentional MVP
   boundary.
 - **App size limits are respected, not overridden.** A window that clamps to a
@@ -419,7 +430,7 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
 
 - `swift build` completes without errors or warnings for all targets.
-- `swift test`: **48 unit tests, 0 failures** covering strip layout geometry
+- `swift test`: **49 unit tests, 0 failures** covering strip layout geometry
   (packed variable-width layout with flush neighbours, resize shifting neighbours
   outward without shrinking them, anchored mouse-resize layouts including
   non-active edge windows, endpoint

@@ -69,15 +69,21 @@ public struct ScanResult {
     /// this to pause and preserve the desktop strip state instead of dropping
     /// its windows when the active Space temporarily changes.
     public let isFullScreenSpace: Bool
+    /// All layer-0 window identities that currently exist, including windows
+    /// on other Spaces and minimized windows. Used to tell a Space switch apart
+    /// from a window actually closing.
+    public let existingWindowIDs: Set<WindowID>
 
     public init(
         windows: [WindowInfo],
         focus: FocusSnapshot,
-        isFullScreenSpace: Bool = false
+        isFullScreenSpace: Bool = false,
+        existingWindowIDs: Set<WindowID> = []
     ) {
         self.windows = windows
         self.focus = focus
         self.isFullScreenSpace = isFullScreenSpace
+        self.existingWindowIDs = existingWindowIDs
     }
 }
 
@@ -209,8 +215,30 @@ public final class WindowScanner {
         return ScanResult(
             windows: windows,
             focus: focus,
-            isFullScreenSpace: foundFullScreenWindow
+            isFullScreenSpace: foundFullScreenWindow,
+            existingWindowIDs: allLayerZeroWindowIDs()
         )
+    }
+
+    private func allLayerZeroWindowIDs() -> Set<WindowID> {
+        guard let rawList = CGWindowListCopyWindowInfo(
+            [.optionAll, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        var ids = Set<WindowID>()
+        for entry in rawList {
+            guard let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else { continue }
+            let pid = pid_t(pidNumber.int32Value)
+            guard pid != ownPID else { continue }
+            guard let layerNumber = entry[kCGWindowLayer as String] as? NSNumber,
+                  layerNumber.intValue == 0 else { continue }
+            guard let idNumber = entry[kCGWindowNumber as String] as? NSNumber else { continue }
+            ids.insert(WindowID(pid: pid, cgWindowID: CGWindowID(idNumber.uint32Value)))
+        }
+        return ids
     }
 
     // MARK: Core Graphics

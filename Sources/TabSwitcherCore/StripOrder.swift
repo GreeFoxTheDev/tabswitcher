@@ -88,6 +88,21 @@ public struct StripOrder: Equatable, Sendable {
         }
     }
 
+    /// Swaps the positions of two existing windows while preserving the
+    /// active window identity. Used to move past hidden/dormant neighbors.
+    @discardableResult
+    public mutating func swap(_ first: WindowID, _ second: WindowID) -> Bool {
+        guard let firstIndex = ids.firstIndex(of: first),
+              let secondIndex = ids.firstIndex(of: second),
+              firstIndex != secondIndex else { return false }
+        let previousActiveID = activeID
+        ids.swapAt(firstIndex, secondIndex)
+        if let previousActiveID, let newActiveIndex = ids.firstIndex(of: previousActiveID) {
+            activeIndex = newActiveIndex
+        }
+        return true
+    }
+
     /// Removes a window. If it was active, the right neighbor becomes active,
     /// or the left neighbor when there is no right neighbor.
     /// - Returns: true when the removed window was the active one.

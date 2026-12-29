@@ -35,6 +35,15 @@ final class StripOrderTests: XCTestCase {
         XCTAssertEqual(order.activeID, id(1))
     }
 
+    func testSwapPreservesActiveIdentityAcrossDormantSlot() {
+        var order = StripOrder(ids: [id(1), id(2), id(3)], activeID: id(3))
+        XCTAssertTrue(order.swap(id(3), id(2)))
+        XCTAssertEqual(order.ids, [id(1), id(3), id(2)])
+        XCTAssertEqual(order.activeID, id(3))
+        XCTAssertEqual(order.activeIndex, 1)
+        XCTAssertFalse(order.swap(id(3), id(99)))
+    }
+
     func testRemovingInactiveWindowClosesGapWithoutChangingSelection() {
         var order = StripOrder(ids: [id(1), id(2), id(3), id(4)], activeID: id(3))
         XCTAssertFalse(order.remove(id(2)))
