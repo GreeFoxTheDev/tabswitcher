@@ -39,12 +39,5 @@ public enum DisplayProvider {
         return CoordinateSpace(primaryFrame: primary.frame).quartzRectToAppKit(frame)
     }
 
-    /// Quartz-coordinate rect for an AppKit global screen rect.
-    public static func quartzFrame(
-        forAppKitFrame frame: CGRect,
-        primaryScreen: NSScreen? = nil
-    ) -> CGRect {
-        guard let primary = primaryScreen ?? NSScreen.screens.first else { return frame }
-        return CoordinateSpace(primaryFrame: primary.frame).appKitRectToQuartz(frame)
-    }
+
 }

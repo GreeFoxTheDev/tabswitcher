@@ -21,7 +21,6 @@ final class AnimationCurveTests: XCTestCase {
     func testInstantIsNeverAnimatedAndReportsComplete() {
         XCTAssertFalse(AnimationCurve.instant.isAnimated)
         XCTAssertEqual(AnimationCurve.instant.progress(at: 0), 1)
-        XCTAssertEqual(AnimationCurve.instant.interpolate(from: 10, to: 30, at: 0), 30)
     }
 
     func testZeroDurationCurveIsInstantEvenWithEasing() {
@@ -72,13 +71,11 @@ final class AnimationCurveTests: XCTestCase {
         }
     }
 
-    func testLinearInterpolation() {
+    func testLinearProgress() {
         let curve = AnimationCurve(duration: 1, easing: .linear)
-        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 0), 100, accuracy: 1e-9)
-        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 0.25), 125, accuracy: 1e-9)
-        XCTAssertEqual(curve.interpolate(from: 100, to: 200, at: 1), 200, accuracy: 1e-9)
-        // Handles reversed direction.
-        XCTAssertEqual(curve.interpolate(from: 200, to: 100, at: 0.5), 150, accuracy: 1e-9)
+        XCTAssertEqual(curve.progress(at: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(curve.progress(at: 0.25), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(curve.progress(at: 1), 1, accuracy: 1e-9)
     }
 
     func testPresetDurationsAreOrderedForPerceivedSpeed() {

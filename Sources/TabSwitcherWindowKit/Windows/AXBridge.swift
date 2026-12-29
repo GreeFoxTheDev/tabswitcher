@@ -119,11 +119,6 @@ enum AXBridge {
         return AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value)
     }
 
-    @discardableResult
-    static func setFrame(_ element: AXUIElement, _ frame: CGRect) -> AXError {
-        applyFrame(element, frame, order: .sizeFirst).error
-    }
-
     enum FrameWriteOrder {
         /// Position first so a window growing near a display edge fits before
         /// the size write; then size, then re-apply position in case the app

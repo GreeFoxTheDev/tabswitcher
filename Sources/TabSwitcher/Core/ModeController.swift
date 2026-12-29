@@ -1056,7 +1056,7 @@ final class ModeController {
             // A live resize/drag superseded an overlay slide: reconcile the
             // model with what is visually on screen, then hide the overlay.
             applyOverlayFramesToModel()
-            cancelOverlayForLiveFallback()
+            cancelOverlayForInstantLayout()
         }
         guard let request = makeLayoutRequest(
             focus: focus,
@@ -1067,17 +1067,27 @@ final class ModeController {
         ) else {
             return
         }
-        if wantsOverlay, presentOverlay(request: request, animation: resolved) {
-            if notify {
-                onStateChanged?()
+        if wantsOverlay {
+            if presentOverlay(request: request, animation: resolved) {
+                if notify {
+                    onStateChanged?()
+                }
+                return
             }
-            return
+            // No GPU overlay available/ready: sideways transitions are
+            // animation-less. There is deliberately no live-AX slide fallback.
+            if overlayTransitionActive {
+                applyOverlayFramesToModel()
+                cancelOverlayForInstantLayout()
+            }
+            driver.submitLayout(request.withAnimation(.instant, animatesWindowResize: false))
+        } else {
+            if overlayTransitionActive {
+                applyOverlayFramesToModel()
+                cancelOverlayForInstantLayout()
+            }
+            driver.submitLayout(request)
         }
-        if overlayTransitionActive {
-            applyOverlayFramesToModel()
-            cancelOverlayForLiveFallback()
-        }
-        driver.submitLayout(request)
         if notify {
             onStateChanged?()
         }
@@ -1165,17 +1175,13 @@ final class ModeController {
     }
 
     /// Presents a GPU-composited snapshot slide when Screen Recording is
-    /// available and every window has a cached snapshot. Returns false so the
-    /// caller falls back to the live-window AX driver.
-    private static let forceLiveMove: Bool =
-        ProcessInfo.processInfo.environment["TABSWITCHER_FORCE_LIVE_MOVE"] == "1"
-
+    /// available and every window has a cached snapshot. Returns false when
+    /// the caller should submit an animation-less instant layout.
     private func presentOverlay(
         request: DriverRequest,
         animation: AnimationCurve
     ) -> Bool {
-        guard !Self.forceLiveMove,
-              animation.isAnimated,
+        guard animation.isAnimated,
               let geometry,
               let screen = sessionScreen,
               let targets = overlayTargetFrames(for: request) else {
@@ -1248,22 +1254,7 @@ final class ModeController {
         // exact target rects/focus once over AX behind the still-visible
         // overlay, and hide it after the driver confirms the readback.
         overlayCommitRevision = request.revision
-        let commit = DriverRequest(
-            revision: request.revision,
-            sessionID: request.sessionID,
-            geometry: request.geometry,
-            placements: request.placements,
-            windows: request.windows,
-            focus: request.focus,
-            animation: .instant,
-            displayRefreshRate: request.displayRefreshRate,
-            packedActiveIndex: request.packedActiveIndex,
-            windowWidths: request.windowWidths,
-            anchoredActiveX: request.anchoredActiveX,
-            anchoredWindowIndex: request.anchoredWindowIndex,
-            animatesWindowResize: false
-        )
-        driver.submitLayout(commit)
+        driver.submitLayout(request.withAnimation(.instant, animatesWindowResize: false))
     }
 
     private func applyOverlayFramesToModel() {
@@ -1276,7 +1267,7 @@ final class ModeController {
         }
     }
 
-    private func cancelOverlayForLiveFallback() {
+    private func cancelOverlayForInstantLayout() {
         guard overlayTransitionActive || slideOverlay.isPresented else { return }
         overlayGeneration &+= 1
         overlayTransitionActive = false
@@ -1293,9 +1284,12 @@ final class ModeController {
         return preset
     }
 
-    /// Resize animation also requires the "Animate window resizing" preference.
+    /// Resize animation also requires the "Animate window resizing" preference
+    /// and the GPU overlay capability (Screen Recording). Without the overlay
+    /// permission, resizing snaps animation-less as well.
     private func resolvedResizeAnimation(_ preset: AnimationCurve) -> AnimationCurve {
-        guard animationsEnabled, resizeAnimationsEnabled else { return .instant }
+        guard snapshotCache.isAuthorized,
+              animationsEnabled, resizeAnimationsEnabled else { return .instant }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .instant }
         return preset
     }
@@ -1396,7 +1390,10 @@ final class ModeController {
                 windows[index].frame = actual
             }
         }
-        if isOverlayCommit {
+        let snapshotIDs = visibleWindows.map(\.id)
+        if isOverlayCommit
+            || !snapshotCache.hasSnapshots(for: snapshotIDs)
+            || snapshotCache.backdrop == nil {
             prefetchSnapshots(for: visibleWindows)
         }
         // Adopt the size the app actually accepted so the next resize step and

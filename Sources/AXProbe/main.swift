@@ -262,7 +262,7 @@ func layout(
         placements: placement.placements,
         windows: driverWindows,
         focus: focusWindow,
-        animation: .reorder,
+        animation: .instant,
         displayRefreshRate: Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
     )
 

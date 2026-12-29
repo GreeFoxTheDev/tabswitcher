@@ -136,7 +136,7 @@ struct OnboardingView: View {
                                 : "Smooth snapshot sliding needs Screen Recording")
                                 .font(.callout)
                                 .fontWeight(.medium)
-                            Text("Sideways slides use cached thumbnails on a GPU overlay. Without Screen Recording, TabSwitcher falls back to moving real windows over Accessibility.")
+                            Text("Sideways slides use cached thumbnails on a GPU overlay. Without Screen Recording, switching and resizing are animation-less and snap directly.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

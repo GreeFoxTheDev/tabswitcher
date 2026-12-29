@@ -65,7 +65,7 @@ final class PermissionManager: ObservableObject {
     }
 
     /// Optional permission used only for the GPU snapshot sliding overlay.
-    /// Without it TabSwitcher falls back to live Accessibility window moves.
+    /// Without it switching is animation-less.
     func requestScreenRecording() {
         _ = CGRequestScreenCaptureAccess()
         hasScreenRecording = CGPreflightScreenCaptureAccess()

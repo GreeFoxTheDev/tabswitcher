@@ -172,18 +172,18 @@ Notes:
   commit the overlay cross-fades out over 120 ms so active-app contrast/window
   shadow changes appear smoothly instead of popping. The overlay is never used
   for resize/mouse-drag/entry transitions.
-- **Gated live-window fallback:** without Screen Recording permission (or with
-  `TABSWITCHER_FORCE_LIVE_MOVE=1`) slides fall back to live Accessibility moves.
-  Each window has a latest-wins position channel; frames are paced to the
-  display's maximum refresh rate (no 60/120 cap), barrier-synchronized so fast
-  apps don't race ahead, and every write is read back. Restores and quit restore
-  are always immediate. Animations can be turned off from the options window or
+- **Animation-less fallback:** there are no live-Accessibility slide animations.
+  If Screen Recording is unavailable or snapshots/backdrop are not ready, focus,
+  reorder, update and entry layouts commit directly to their exact target frames
+  (and focus) with no intermediate animation. Restores and quit restore are
+  always immediate. Animations can be turned off from the options window or
   **Animate Transitions** in the menu-bar menu (`UserDefaults` key
   `animationsEnabled`, default on) and are skipped when macOS **Reduce Motion**
   is enabled. Resize animations are controlled separately by **Animate window
   resizing** / **Animate Resizing** (`UserDefaults` key
-  `resizeAnimationsEnabled`, default on) and require both switches to be on;
-  Reduce Motion turns them off as well.
+  `resizeAnimationsEnabled`, default on) and require both switches and Screen
+  Recording permission to be on; Reduce Motion turns them off as well. Any live
+  AX writes still coalesce latest-wins and read back actual frames.
 - **Geometry and alignment:** all AppKit↔Quartz conversions live in
   `CoordinateSpace` (tested with single/dual/triple displays, negative origins,
   notch/Dock insets, mixed backing scales). Resting frames snap each edge to the
@@ -431,14 +431,12 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
   supported.
 - **Smooth snapshot sliding requires Screen Recording permission.** The
   compositor overlay uses ScreenCaptureKit to capture window thumbnails and a
-  window-free desktop backdrop; without that permission (or when
-  `TABSWITCHER_FORCE_LIVE_MOVE=1`) the app falls back to live Accessibility
-  window moves. The options window shows the status and has an Enable button.
-  Live fallback frames are paced to the display refresh rate limit, coalesced
-  latest-wins, barrier-synchronized, and read back; resizing and mouse-drag
-  frames still write position/size live, so an app that clamps or steps its
-  size may move less smoothly and the strip re-seats to the accepted width.
-  Restores and quit restore are always instant.
+  window-free desktop backdrop; without that permission (or before snapshots are
+  ready) switching is animation-less: layouts commit directly with no live-AX
+  slide fallback. The options window shows the status and has an Enable button.
+  Resizing and mouse-drag frames still write position/size live when enabled, so
+  an app that clamps or steps its size may move less smoothly and the strip
+  re-seats to the accepted width. Restores and quit restore are always instant.
 - **Overlay snapshots are thumbnails, not live content.** During a 240–320 ms
   slide the screen shows the cached thumbnails/backdrop over a borderless panel;
   real windows are committed once at settle. Rapid inputs retarget the overlay
@@ -516,8 +514,8 @@ Not yet verified by an automated or interactive end-to-end run:
 Manual smoke test on a normal desktop:
 
 1. Build the bundle, grant Accessibility (and optionally Screen Recording in the
-   options window for smooth snapshot-sliding; without it slides use the live
-   Accessibility fallback). Open 3 apps (at least one with two windows).
+   options window for smooth snapshot-sliding; without it switching is
+   animation-less and snaps directly). Open 3 apps (at least one with two windows).
 2. Press `⌥Z`; check windows tile flush with the desktop edges/insets and the
    active window is centered/focused. Press `⌥L`/`⌥H` repeatedly and rapidly:
    the slide should be GPU-smooth, retarget to the latest target without
@@ -525,8 +523,9 @@ Manual smoke test on a normal desktop:
    on the binary to inspect requested vs actual frames/deltas.
 3. Try `⌥⇧L`/`⌥⇧H`, `⌥⇧=`/`⌥⇧-`, mouse edge/body drags on active, edge and
    partially visible windows, and verify no 1 px seams or clamping drift.
-4. Run `TABSWITCHER_FORCE_LIVE_MOVE=1` to exercise the live Accessibility
-   fallback and confirm it still settles on exact aligned targets.
+4. Turn Screen Recording off (or disable **Animate window transitions**) and
+   confirm switching is animation-less, immediate, and settles on exact aligned
+   targets.
 5. Exit with `⌥Z` (restores frames/selected focus). With **Escape cancels
    management mode** enabled verify `Esc` restores frames and previous focus;
    with it off verify `Esc` passes through. Switch to a fullscreen/other Space

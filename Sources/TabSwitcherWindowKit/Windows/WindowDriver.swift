@@ -119,6 +119,28 @@ public struct DriverRequest {
         self.anchoredWindowIndex = anchoredWindowIndex
         self.animatesWindowResize = animatesWindowResize
     }
+
+    /// Returns a copy of this request with a different animation/commit mode.
+    public func withAnimation(
+        _ animation: AnimationCurve,
+        animatesWindowResize: Bool? = nil
+    ) -> DriverRequest {
+        DriverRequest(
+            revision: revision,
+            sessionID: sessionID,
+            geometry: geometry,
+            placements: placements,
+            windows: windows,
+            focus: focus,
+            animation: animation,
+            displayRefreshRate: displayRefreshRate,
+            packedActiveIndex: packedActiveIndex,
+            windowWidths: windowWidths,
+            anchoredActiveX: anchoredActiveX,
+            anchoredWindowIndex: anchoredWindowIndex,
+            animatesWindowResize: animatesWindowResize ?? self.animatesWindowResize
+        )
+    }
 }
 
 public struct SavedWindowState {
@@ -296,18 +318,6 @@ public final class WindowDriver {
     /// Blocks until all queued driver work has finished. Used at termination.
     public func flushSynchronously() {
         queue.sync {}
-    }
-
-    /// Runs a layout synchronously. Intended for diagnostics and the command
-    /// line probe, not for the interactive app.
-    public func layoutImmediately(_ request: DriverRequest) -> [DriverFailure] {
-        lock.lock()
-        pendingLayout = nil
-        pendingRestore = nil
-        lock.unlock()
-        return queue.sync {
-            executeLayout(request).failures
-        }
     }
 
     // MARK: Worker

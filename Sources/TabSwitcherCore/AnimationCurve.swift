@@ -60,10 +60,6 @@ public struct AnimationCurve: Equatable, Sendable {
         }
     }
 
-    /// Interpolates between two scalar values at the given elapsed time.
-    public func interpolate(from start: Double, to end: Double, at elapsed: TimeInterval) -> Double {
-        start + (end - start) * progress(at: elapsed)
-    }
 }
 
 /// Closed-form critically damped spring used by the compositor overlay. It has
