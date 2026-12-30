@@ -29,6 +29,9 @@ final class Preferences: ObservableObject {
     static let showHUDKey = "showHUD"
     static let hudDockBehaviorKey = "hudDockBehavior"
     static let escapeCancelsKey = "escapeCancelsEnabled"
+    static let customShortcutsKey = "customShortcuts"
+    static let windowGapKey = "windowGap"
+    static let slideSpeedKey = "slideSpeed"
 
     /// Whether window transitions slide. Default is on.
     @Published var animationsEnabled: Bool {
@@ -93,6 +96,53 @@ final class Preferences: ObservableObject {
         }
     }
 
+    /// User overrides for the global shortcuts. Missing actions use their
+    /// layout-aware defaults.
+    @Published var customShortcuts: [HotKeyAction: ShortcutBinding] {
+        didSet {
+            guard oldValue != customShortcuts else { return }
+            let encoded = Dictionary(
+                uniqueKeysWithValues: customShortcuts.map {
+                    (String($0.key.rawValue), $0.value)
+                }
+            )
+            if let data = try? JSONEncoder().encode(encoded) {
+                defaults.set(data, forKey: Self.customShortcutsKey)
+            }
+            onChange?()
+        }
+    }
+
+    /// Gap in pixels between neighbouring managed windows, clamped to 0...120.
+    /// Default 12; 0 means flush edge-to-edge.
+    @Published var windowGap: Double {
+        didSet {
+            let clamped = min(max(windowGap, 0), 120)
+            if clamped != windowGap {
+                windowGap = clamped
+                return
+            }
+            guard oldValue != windowGap else { return }
+            defaults.set(windowGap, forKey: Self.windowGapKey)
+            onChange?()
+        }
+    }
+
+    /// Multiplier for the slide animation speed (0.5x slower ... 2.0x faster).
+    /// Default 1.0.
+    @Published var slideSpeed: Double {
+        didSet {
+            let clamped = min(max(slideSpeed, 0.5), 2.0)
+            if clamped != slideSpeed {
+                slideSpeed = clamped
+                return
+            }
+            guard oldValue != slideSpeed else { return }
+            defaults.set(slideSpeed, forKey: Self.slideSpeedKey)
+            onChange?()
+        }
+    }
+
 
     private let defaults: UserDefaults
     /// Called after a preference was changed and persisted.
@@ -126,5 +176,41 @@ final class Preferences: ObservableObject {
             hudDockBehavior = .hide
         }
         escapeCancelsEnabled = defaults.bool(forKey: Self.escapeCancelsKey)
+        if defaults.object(forKey: Self.windowGapKey) != nil {
+            windowGap = min(max(defaults.double(forKey: Self.windowGapKey), 0), 120)
+        } else {
+            windowGap = 12
+        }
+        if defaults.object(forKey: Self.slideSpeedKey) != nil {
+            slideSpeed = min(max(defaults.double(forKey: Self.slideSpeedKey), 0.5), 2.0)
+        } else {
+            slideSpeed = 1.0
+        }
+        var loadedShortcuts: [HotKeyAction: ShortcutBinding] = [:]
+        if let data = defaults.data(forKey: Self.customShortcutsKey),
+           let decoded = try? JSONDecoder().decode([String: ShortcutBinding].self, from: data) {
+            for (raw, binding) in decoded {
+                if let action = HotKeyAction(rawValue: UInt32(raw) ?? 0) {
+                    loadedShortcuts[action] = binding
+                }
+            }
+        }
+        customShortcuts = loadedShortcuts
+    }
+
+    func setShortcut(_ binding: ShortcutBinding, for action: HotKeyAction) {
+        customShortcuts[action] = binding
+    }
+
+    func resetShortcut(_ action: HotKeyAction) {
+        customShortcuts.removeValue(forKey: action)
+    }
+
+    func resetAllShortcuts() {
+        customShortcuts.removeAll()
+    }
+
+    func shortcutLabel(for action: HotKeyAction) -> String {
+        customShortcuts[action]?.displayLabel ?? ShortcutBinding.defaultLabel(for: action)
     }
 }

@@ -314,8 +314,13 @@ public final class WindowScanner {
         }
 
         if AXBridge.bool(element, kAXMinimizedAttribute as CFString) == true { return nil }
+        if AXBridge.bool(element, kAXModalAttribute as CFString) == true { return nil }
 
+        // Standard tiled windows must be movable and resizable. Non-resizable
+        // panels/popups/utility windows stay as overlays instead of joining
+        // the strip as new windows.
         guard AXBridge.isSettable(element, kAXPositionAttribute as CFString),
+              AXBridge.isSettable(element, kAXSizeAttribute as CFString),
               let frame = AXBridge.frame(element) else {
             return nil
         }

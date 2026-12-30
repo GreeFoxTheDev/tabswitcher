@@ -33,6 +33,7 @@ final class HotKeyManager {
     private var hotKeyRefs: [HotKeyAction: EventHotKeyRef] = [:]
     private var managementEnabled = false
     private var escapeEnabled = false
+    private var customBindings: [HotKeyAction: ShortcutBinding] = [:]
     private var layoutObserver: NSObjectProtocol?
 
     private(set) var resolution: KeycodeResolution
@@ -80,6 +81,19 @@ final class HotKeyManager {
         registerAll()
     }
 
+    /// Replaces per-action custom bindings and re-registers active hotkeys.
+    func setCustomBindings(_ bindings: [HotKeyAction: ShortcutBinding]) {
+        guard bindings != customBindings else { return }
+        customBindings = bindings
+        if isInstalled {
+            registerAll()
+        }
+    }
+
+    func displayLabel(for action: HotKeyAction) -> String {
+        customBindings[action]?.displayLabel ?? ShortcutBinding.defaultLabel(for: action)
+    }
+
     /// Re-resolves the current layout's printed letters and re-registers every
     /// hotkey that should currently be active.
     func refreshForLayoutChange() {
@@ -99,7 +113,9 @@ final class HotKeyManager {
 
         for action in HotKeyAction.allCases {
             if action.isManagementOnly && !managementEnabled { continue }
-            if action == .cancel && !escapeEnabled { continue }
+            if action == .cancel && !escapeEnabled && customBindings[.cancel] == nil {
+                continue
+            }
             if register(action) == false {
                 failedActions.insert(action)
             }
@@ -108,12 +124,22 @@ final class HotKeyManager {
     }
 
     private func register(_ action: HotKeyAction) -> Bool {
-        guard let keyCode = keyCode(for: action) else { return false }
+        let binding: ShortcutBinding
+        if let custom = customBindings[action] {
+            binding = custom
+        } else {
+            guard let keyCode = keyCode(for: action) else { return false }
+            binding = ShortcutBinding(
+                keyCode: UInt32(keyCode),
+                modifiers: modifiers(for: action),
+                label: ""
+            )
+        }
         var reference: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: hotKeySignature, id: action.rawValue)
         let status = RegisterEventHotKey(
-            UInt32(keyCode),
-            modifiers(for: action),
+            binding.keyCode,
+            binding.modifiers,
             hotKeyID,
             GetApplicationEventTarget(),
             0,

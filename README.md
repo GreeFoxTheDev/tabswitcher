@@ -95,6 +95,16 @@ Notes:
   likewise registered only while management mode is active and on its Space.
 - Hotkeys are registered with Carbon `RegisterEventHotKey`; if another app already
   owns one of them, setup lists the shortcut that could not be registered.
+- **Customizable shortcuts:** in the options window, click any shortcut button
+  and press a new key combination to replace it. Escape cancels recording; Reset
+  restores the default, and **Restore all default shortcuts** clears overrides.
+  Custom bindings are stored in `UserDefaults` (`customShortcuts`), require at
+  least one modifier (except the default plain `Esc` cancel action), and are
+  re-registered live. Defaults keep following the printed keyboard layout;
+  custom bindings stay on the physical keycode you recorded. If two actions end
+  up on the same combination, the conflict is reported in the setup window. A
+  custom **Cancel and restore** binding activates even when the optional Escape
+  switch is off.
 
 ## What management mode does
 
@@ -111,7 +121,10 @@ Notes:
    accepted by the app is what positions the window.
 5. Lays the windows out edge-to-edge in a packed strip using each window's actual
    width, so neighbours are always flush and gaps cannot open even when an app
-   clamps a window narrower or wider than half the display. The active window is
+   clamps a window narrower or wider than half the display. The **Window gap**
+   slider (`windowGap`, 0–120 px, default 12; 0 = flush) separates adjacent
+   windows, and the same gap is preserved while sliding and resizing. When only
+   two windows are open, the gap is always 0 px so the pair stays flush. The active window is
    centered; endpoints clamp so the strip never shows empty space past its ends.
    Windows that are completely outside the viewport park off-screen while leaving a
    3 pt sliver visible. The active window is focused immediately.
@@ -162,6 +175,10 @@ Notes:
 - **Compositor snapshot overlay (primary sideways-slide path):** when Screen
   Recording permission is granted, window thumbnails and a managed-window-free
   desktop backdrop are captured asynchronously and cached before a transition.
+  Thumbnails are also refreshed whenever a window loses focus (keyboard/HUD
+  switch, click, or Cmd+Tab), so the outgoing window's last cached image is
+  available when it closes; on Cmd+W/Cmd+Q/window removal that thumbnail fades
+  and scales out in the overlay while surviving neighbours reflow.
   Focus/reorder/update slides run on a borderless, non-activating
   `NSPanel` above normal windows using GPU-backed `CALayer` thumbnails on a
   `CADisplayLink` (`NSView.displayLink`) with critically damped spring
@@ -185,8 +202,12 @@ Notes:
   (and focus) with no intermediate animation. Restores and quit restore are
   always immediate. Animations can be turned off from the options window or
   **Animate Transitions** in the menu-bar menu (`UserDefaults` key
-  `animationsEnabled`, default on) and are skipped when macOS **Reduce Motion**
-  is enabled. Resize animations are controlled separately by **Animate window
+  `animationsEnabled`, default on); turning them off makes sliding transitions
+  instant, while focus switches (⌥H/⌥L, HUD clicks, external activation) still
+  cross-fade: a static snapshot overlay is held, the target layout commits
+  behind it, and the overlay fades out over the crossfade duration. All
+  animations are skipped when macOS **Reduce Motion** is enabled. Resize
+  animations are controlled separately by **Animate window
   resizing** / **Animate Resizing** (`UserDefaults` key
   `resizeAnimationsEnabled`, default on) and require both switches and Screen
   Recording permission to be on; Reduce Motion turns them off as well. Any live
@@ -214,6 +235,20 @@ Notes:
   mode off.
 - Quitting the app (`⌘Q` from its menu or "Quit TabSwitcher" in the menu-bar menu)
   restores synchronously if a session is still active.
+- **Crash / force-quit recovery:** while managing, the original saved frames and
+  focus are persisted atomically to
+  `~/Library/Application Support/TabSwitcher/recovery.json`. A hidden
+  same-binary watchdog process waits on a pipe; if the app crashes, receives
+  `SIGKILL`, or is Force Quit, the watchdog immediately restores the saved
+  frames and previous focus via Accessibility. If the watchdog also dies
+  (power loss/system crash), the next launch automatically restores from the
+  marker and shows a recovery notice without stealing focus back. SIGTERM,
+  SIGINT and SIGHUP trigger a synchronous restore before exit. The marker is
+  cleared only after a successful restore; a partially failed restore or
+  permission revocation keeps it for a later retry. Screen-parameter changes
+  recompute geometry and reflow; popup/utility windows (non-resizable, modal,
+  non-standard subrole, or floating) are never inserted into the strip and
+  remain as overlays, and recovery only touches previously managed windows.
 - If permission is revoked mid-session, mode stops without restoring (restoration
   requires the same permission) and the setup window explains what happened.
 - **Space switches preserve session state instead of ending it.** Detection
@@ -280,11 +315,13 @@ apps that expose only custom window types will not be managed.
   honors Reduce Motion), **Animate window resizing** (`resizeAnimationsEnabled`,
   default on, also honors Reduce Motion), an **Animation crossfade** slider from
   100–300 ms in 10 ms steps (`animationCrossfadeMilliseconds`, default 120 ms),
+  a **Window gap** slider from 0–120 px (`windowGap`, default 12 px; 0 = flush),
+  a **Slide speed** slider from 0.5×–2.0× (`slideSpeed`, default 1.0×),
   **Escape cancels management mode** (`escapeCancelsEnabled`, default off),
   **Show window HUD** (`showHUD`, default off) and **When the Dock is active**
-  (hide the HUD by default, or move it up with the Dock), plus Accessibility
-  status, setup steps and shortcut reference. The menu-bar menu has matching
-  animation/Escape/HUD toggles.
+  (hide the HUD by default, or move it up with the Dock), plus customizable
+  shortcut recording buttons, Accessibility status and setup steps. The
+  menu-bar menu has matching animation/Escape/HUD toggles.
 
 ## Architecture
 
@@ -465,9 +502,9 @@ result. `TABSWITCHER_AX_DEBUG=1` prints focus/activation diagnostics to stderr.
 Tested in this environment (macOS 27.3, arm64, Swift 6.4.4):
 
 - `swift build` completes without errors or warnings for all targets.
-- `swift test`: **57 unit tests, 0 failures** covering strip layout geometry
-  (packed variable-width layout with flush neighbours, Retina pixel-snapped
-  flush targets, resize shifting neighbours outward without shrinking them,
+- `swift test`: **63 unit tests, 0 failures** covering strip layout geometry
+  (packed variable-width layout with flush neighbours, optional equal gaps with
+  anchored resize, Retina pixel-snapped flush targets, resize shifting neighbours outward without shrinking them,
   anchored mouse-resize layouts including non-active edge windows, endpoint
   clamping, non-zero screen origin, oversized windows, parking),
   strip ordering (wrap, bounded reorder, insertion, removal neighbor rules, empty

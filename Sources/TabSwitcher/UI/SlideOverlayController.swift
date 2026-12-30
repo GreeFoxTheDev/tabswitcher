@@ -12,7 +12,10 @@ final class SlideOverlayController: NSObject {
     private final class OverlayRootView: NSView {
         override func makeBackingLayer() -> CALayer {
             let layer = CALayer()
-            layer.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
+            // Keep the backing layer transparent. A valid opaque backdrop
+            // covers the whole overlay; if a capture were ever invalid we must
+            // never fall back to a dark sheet dimming the entire screen.
+            layer.backgroundColor = NSColor.clear.cgColor
             layer.masksToBounds = true
             return layer
         }
@@ -103,7 +106,7 @@ final class SlideOverlayController: NSObject {
         backdropLayer.frame = rootView.bounds
         backdropLayer.contentsScale = geometry.backingScale
         backdropLayer.contents = backdrop
-        rootView.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 1).cgColor
+        rootView.layer?.backgroundColor = NSColor.clear.cgColor
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -133,9 +136,43 @@ final class SlideOverlayController: NSObject {
                 windowLayers[id] = layer
             }
             layer.contents = image
+            layer.opacity = 1
+            layer.transform = CATransform3DIdentity
         }
         CATransaction.commit()
         isPresented = true
+    }
+
+    /// Shows the snapshot overlay statically at `frames` without any slide.
+    /// Used for crossfade-only focus transitions when sliding transitions are
+    /// disabled: the real windows commit instantly behind it, then
+    /// `fadeOutAndHide` reveals the new layout with a crossfade.
+    func hold(frames: [WindowID: CGRect]) {
+        guard isPresented else { return }
+        stopFadeLink()
+        panel.alphaValue = 1
+        stopDisplayLink()
+        completion = nil
+        startFrames = frames
+        targetFrames = frames
+        currentFrames = frames
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (id, layer) in windowLayers {
+            if frames[id] != nil {
+                layer.opacity = 1
+                layer.transform = CATransform3DIdentity
+            } else {
+                layer.opacity = 0
+            }
+        }
+        CATransaction.commit()
+        applyFrames(frames)
+        CATransaction.flush()
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
     }
 
     func animate(
@@ -145,7 +182,8 @@ final class SlideOverlayController: NSObject {
         completion: @escaping () -> Void
     ) {
         guard isPresented, animation.duration > 0,
-              targetFrames.keys.allSatisfy({ windowLayers[$0] != nil }) else {
+              targetFrames.keys.allSatisfy({ windowLayers[$0] != nil }),
+              startFrames.keys.allSatisfy({ windowLayers[$0] != nil }) else {
             completion()
             return
         }
@@ -161,6 +199,13 @@ final class SlideOverlayController: NSObject {
         self.completion = completion
         self.startTime = CACurrentMediaTime()
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for id in startFrames.keys {
+            windowLayers[id]?.opacity = 1
+            windowLayers[id]?.transform = CATransform3DIdentity
+        }
+        CATransaction.commit()
         applyFrames(startFrames)
         // Order the panel in only after the backdrop and snapshot layers have
         // their final frames; showing an empty dark panel for a frame causes a
@@ -271,15 +316,27 @@ final class SlideOverlayController: NSObject {
         CATransaction.setDisableActions(true)
         var frames: [WindowID: CGRect] = [:]
         for (id, start) in startFrames {
-            guard let target = targetFrames[id] else { continue }
-            let rect = CGRect(
-                x: start.minX + (target.minX - start.minX) * progress,
-                y: start.minY + (target.minY - start.minY) * progress,
-                width: start.width + (target.width - start.width) * progress,
-                height: start.height + (target.height - start.height) * progress
-            )
-            frames[id] = rect
-            applyFrame(rect, to: windowLayers[id])
+            guard let layer = windowLayers[id] else { continue }
+            if let target = targetFrames[id] {
+                let rect = CGRect(
+                    x: start.minX + (target.minX - start.minX) * progress,
+                    y: start.minY + (target.minY - start.minY) * progress,
+                    width: start.width + (target.width - start.width) * progress,
+                    height: start.height + (target.height - start.height) * progress
+                )
+                frames[id] = rect
+                applyFrame(rect, to: layer)
+                layer.opacity = 1
+                layer.transform = CATransform3DIdentity
+            } else {
+                // Closing window: keep its last thumbnail at its old frame and
+                // fade/shrink it out while surviving neighbours reflow.
+                frames[id] = start
+                applyFrame(start, to: layer)
+                let scale = 1 - 0.06 * progress
+                layer.transform = CATransform3DMakeScale(scale, scale, 1)
+                layer.opacity = Float(max(0, 1 - progress))
+            }
         }
         CATransaction.commit()
         currentFrames = frames
@@ -294,6 +351,14 @@ final class SlideOverlayController: NSObject {
         currentFrames = targetFrames
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        for (id, layer) in windowLayers {
+            if targetFrames[id] != nil {
+                layer.opacity = 1
+                layer.transform = CATransform3DIdentity
+            } else {
+                layer.opacity = 0
+            }
+        }
         applyFrames(targetFrames)
         CATransaction.commit()
         let callback = completion

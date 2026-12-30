@@ -4,14 +4,13 @@ import Foundation
 import ScreenCaptureKit
 import TabSwitcherCore
 
-struct SnapshotWindow {
+struct SnapshotWindow: Equatable {
     let id: WindowID
     let frame: CGRect
 }
 
 /// Asynchronously captures and caches window thumbnails and a managed-window-
-/// free desktop backdrop for the compositor overlay. Requires Screen Recording
-/// permission; when unavailable, callers fall back to live AX window moves.
+/// free desktop backdrop for the compositor overlay.
 final class WindowSnapshotCache {
     private struct CaptureRequest {
         let windows: [SnapshotWindow]
@@ -116,15 +115,78 @@ final class WindowSnapshotCache {
     ) {
         lock.lock()
         if generation == self.generation {
-            for (id, image) in windows {
+            for (id, image) in windows where Self.isUsableWindowImage(image) {
                 images[id] = image
             }
-            if let backdrop {
+            if let backdrop, Self.isUsableBackdrop(backdrop) {
                 backdropImage = backdrop
             }
         }
         lock.unlock()
         startNextCapture()
+    }
+
+    private struct ImageStats {
+        let opaqueFraction: CGFloat
+        let minLuminance: CGFloat
+        let maxLuminance: CGFloat
+    }
+
+    private static func imageStats(_ image: CGImage) -> ImageStats? {
+        let width = 16
+        let height = 16
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .low
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var opaque = 0
+        var minLum: CGFloat = 1
+        var maxLum: CGFloat = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = CGFloat(pixels[i + 3]) / 255
+            if alpha > 0.9 { opaque += 1 }
+            let r = CGFloat(pixels[i]) / 255
+            let g = CGFloat(pixels[i + 1]) / 255
+            let b = CGFloat(pixels[i + 2]) / 255
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            minLum = min(minLum, lum)
+            maxLum = max(maxLum, lum)
+        }
+        let count = CGFloat(width * height)
+        return ImageStats(
+            opaqueFraction: CGFloat(opaque) / count,
+            minLuminance: minLum,
+            maxLuminance: maxLum
+        )
+    }
+
+    private static func isUsableWindowImage(_ image: CGImage) -> Bool {
+        guard image.width > 0, image.height > 0,
+              let stats = imageStats(image) else { return false }
+        // Reject completely transparent/blank captures; opaque dark windows
+        // (terminals, etc.) still pass.
+        return stats.opaqueFraction > 0.5
+    }
+
+    private static func isUsableBackdrop(_ image: CGImage) -> Bool {
+        guard image.width > 8, image.height > 8,
+              let stats = imageStats(image) else { return false }
+        // Reject transparent or uniformly black/blank captures that would make
+        // the overlay's dark root background cover the whole screen.
+        guard stats.opaqueFraction > 0.9 else { return false }
+        if stats.maxLuminance < 0.02 { return false }
+        if stats.maxLuminance - stats.minLuminance < 0.005 && stats.maxLuminance < 0.05 {
+            return false
+        }
+        return true
     }
 
     private static func capture(

@@ -10,6 +10,7 @@ struct OnboardingView: View {
     @ObservedObject var permissions: PermissionManager
     @ObservedObject var state: OnboardingState
     @ObservedObject var preferences: Preferences
+    @StateObject private var shortcutRecorder = ShortcutRecorderController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var trusted: Bool { permissions.isTrusted }
@@ -48,7 +49,7 @@ struct OnboardingView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle("Animate window transitions", isOn: $preferences.animationsEnabled)
                         .toggleStyle(.switch)
-                    Text("Windows slide smoothly when focusing, reordering, or when windows are added or removed. Cancelling with Esc is always instant.")
+                    Text("Windows slide smoothly when focusing, reordering, or when windows are added or removed. Turning this off makes sliding transitions instant, but focus switches (⌥H / ⌥L) still cross-fade. Cancelling with Esc is always instant.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +82,7 @@ struct OnboardingView: View {
                             in: 100...300,
                             step: 10
                         )
-                        Text("How long the snapshot overlay cross-fades into the real committed windows after a slide, smoothing contrast and shadow changes.")
+                        Text("How long the snapshot overlay cross-fades into the real committed windows after a slide or focus cross-fade, smoothing contrast and shadow changes.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -96,6 +97,40 @@ struct OnboardingView: View {
                     }
 
                     Divider()
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Window gap")
+                                .font(.callout)
+                            Spacer(minLength: 0)
+                            Text("\(Int(preferences.windowGap.rounded())) px")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $preferences.windowGap, in: 0...120, step: 4)
+                        Text("Space between neighbouring windows (always 0 px when only two windows are open). Set to 0 px for a flush edge-to-edge strip or up to 120 px for separated cards.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Slide speed")
+                                .font(.callout)
+                            Spacer(minLength: 0)
+                            Text(String(format: "%.1f×", preferences.slideSpeed))
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $preferences.slideSpeed, in: 0.5...2.0, step: 0.1)
+                        Text("Scales the slide animation duration: 0.5× is slower, 2.0× is twice as fast.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
 
                     Toggle("Show window HUD", isOn: $preferences.showHUD)
                         .toggleStyle(.switch)
@@ -204,19 +239,29 @@ struct OnboardingView: View {
                     .font(.headline)
 
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 7) {
-                    shortcutRow("⌥ Z", "Enter management mode; exit restores every window to its previous position and keeps the selected window focused")
-                    shortcutRow("⌥ H  /  ⌥ L", "Focus the window to the left / right (wraps at the ends)")
-                    shortcutRow("⌥ ⇧ H  /  ⌥ ⇧ L", "Move the focused window left / right (stops at the ends)")
-                    shortcutRow("⌥ ⇧ =  /  ⌥ ⇧ -", "Widen / narrow the focused window; neighbours keep their sizes and shift around it")
+                    shortcutRecorderRow(.toggleMode, description: "Enter management mode; exit restores every window to its previous position and keeps the selected window focused")
+                    shortcutRecorderRow(.focusLeft, description: "Focus the window to the left (wraps at the end)")
+                    shortcutRecorderRow(.focusRight, description: "Focus the window to the right (wraps at the end)")
+                    shortcutRecorderRow(.moveLeft, description: "Move the focused window left (stops at the end)")
+                    shortcutRecorderRow(.moveRight, description: "Move the focused window right (stops at the end)")
+                    shortcutRecorderRow(.growWindow, description: "Widen the focused window; neighbours keep their sizes and shift around it")
+                    shortcutRecorderRow(.shrinkWindow, description: "Narrow the focused window")
+                    shortcutRecorderRow(.cancel, description: "When Escape cancels management mode is enabled: cancel and restore the previous window positions and focus")
                     shortcutRow("Mouse drag", "Drag any managed window's edge (including at screen edges) to resize it; neighbours stay glued and reflow around it")
-                    shortcutRow("Esc (optional)", "When Escape cancels management mode is enabled: cancel and restore the previous window positions and focus")
                 }
                 .font(.callout)
 
-                Text("H / L / Z follow the printed letter on the current keyboard layout. H/L and Shift+H/L are active only in management mode. Escape is not captured unless the Escape setting is turned on.")
+                Text("Click a shortcut button, then press the new key combination. Esc cancels recording; Reset restores the default. Defaults H / L / Z follow the printed letter on the current keyboard layout. Escape is not captured unless the Escape setting is turned on.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if !preferences.customShortcuts.isEmpty {
+                    Button("Restore all default shortcuts") {
+                        preferences.resetAllShortcuts()
+                    }
+                    .font(.caption)
+                }
 
                 if !state.layoutDescription.isEmpty {
                     Text(state.layoutDescription)
@@ -230,6 +275,18 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .frame(width: 580, height: 640)
+        .onAppear {
+            shortcutRecorder.onCapture = { action, binding in
+                if action == .cancel && binding.modifiers == 0 {
+                    NSSound.beep()
+                    return
+                }
+                preferences.setShortcut(binding, for: action)
+            }
+        }
+        .onDisappear {
+            shortcutRecorder.end()
+        }
     }
 
     private var statusPill: some View {
@@ -264,7 +321,44 @@ struct OnboardingView: View {
         GridRow {
             Text(keys)
                 .font(.system(.callout, design: .monospaced, weight: .semibold))
-                .frame(minWidth: 128, alignment: .leading)
+                .frame(minWidth: 148, alignment: .leading)
+            Text(description)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func shortcutRecorderRow(
+        _ action: HotKeyAction,
+        description: String
+    ) -> some View {
+        GridRow {
+            HStack(spacing: 6) {
+                Button {
+                    if shortcutRecorder.recordingAction == action {
+                        shortcutRecorder.end()
+                    } else {
+                        shortcutRecorder.begin(action)
+                    }
+                } label: {
+                    Text(shortcutRecorder.recordingAction == action
+                        ? "Press keys…"
+                        : preferences.shortcutLabel(for: action))
+                        .font(.system(.callout, design: .monospaced, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(minWidth: 96, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .tint(shortcutRecorder.recordingAction == action ? .accentColor : .secondary)
+
+                if preferences.customShortcuts[action] != nil {
+                    Button("Reset") {
+                        preferences.resetShortcut(action)
+                    }
+                    .font(.caption)
+                }
+            }
+            .frame(minWidth: 178, alignment: .leading)
+
             Text(description)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -306,6 +400,13 @@ final class OnboardingWindowController {
         NSApp.activate()
         // Also bring the window forward when the app is an accessory process
         // reopened from Spotlight/Finder while another app is frontmost.
+        window.orderFrontRegardless()
+    }
+
+    /// Shows the recovery notice without stealing focus back from the
+    /// previously focused app that crash recovery just restored.
+    func showRecoveryNotice(_ text: String) {
+        state.notice = text
         window.orderFrontRegardless()
     }
 

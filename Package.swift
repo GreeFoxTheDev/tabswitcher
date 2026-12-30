@@ -46,7 +46,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TabSwitcherCoreTests",
-            dependencies: ["TabSwitcherCore"],
+            dependencies: ["TabSwitcherCore", "TabSwitcherWindowKit"],
             path: "Tests/TabSwitcherCoreTests"
         )
     ]

@@ -89,6 +89,8 @@ public struct DriverRequest {
     /// the driver interpolates the resizing window's width alongside the
     /// neighbouring positions instead of snapping the size first.
     public let animatesWindowResize: Bool
+    /// Gap in points between adjacent windows in a packed layout (0 = flush).
+    public let windowGap: CGFloat
 
     public init(
         revision: UInt64,
@@ -103,7 +105,8 @@ public struct DriverRequest {
         windowWidths: [CGFloat]? = nil,
         anchoredActiveX: CGFloat? = nil,
         anchoredWindowIndex: Int? = nil,
-        animatesWindowResize: Bool = false
+        animatesWindowResize: Bool = false,
+        windowGap: CGFloat = 0
     ) {
         self.revision = revision
         self.sessionID = sessionID
@@ -118,6 +121,7 @@ public struct DriverRequest {
         self.anchoredActiveX = anchoredActiveX
         self.anchoredWindowIndex = anchoredWindowIndex
         self.animatesWindowResize = animatesWindowResize
+        self.windowGap = windowGap
     }
 
     /// Returns a copy of this request with a different animation/commit mode.
@@ -138,7 +142,8 @@ public struct DriverRequest {
             windowWidths: windowWidths,
             anchoredActiveX: anchoredActiveX,
             anchoredWindowIndex: anchoredWindowIndex,
-            animatesWindowResize: animatesWindowResize ?? self.animatesWindowResize
+            animatesWindowResize: animatesWindowResize ?? self.animatesWindowResize,
+            windowGap: windowGap
         )
     }
 }
@@ -382,6 +387,7 @@ public final class WindowDriver {
         let activeIndex: Int
         let anchoredActiveX: CGFloat?
         let anchoredWindowIndex: Int?
+        let windowGap: CGFloat
     }
 
     private func channel(for window: DriverWindow) -> WindowPositionChannel {
@@ -555,7 +561,8 @@ public final class WindowDriver {
                 widths: plannedSizes.map(\.width),
                 activeIndex: activeIndex,
                 anchoredActiveX: request.anchoredActiveX,
-                anchoredWindowIndex: request.anchoredWindowIndex
+                anchoredWindowIndex: request.anchoredWindowIndex,
+                gap: request.windowGap
             ).placements
         } else {
             placements = request.placements
@@ -608,7 +615,8 @@ public final class WindowDriver {
                         display: request.geometry,
                         activeIndex: $0,
                         anchoredActiveX: request.anchoredActiveX,
-                        anchoredWindowIndex: request.anchoredWindowIndex
+                        anchoredWindowIndex: request.anchoredWindowIndex,
+                        windowGap: request.windowGap
                     )
                 }
             let completed = animate(
@@ -634,8 +642,17 @@ public final class WindowDriver {
                 plan.channel.submit(plan.targetOrigin)
             }
 
+            // A newer instant request (for example rapid Opt+H/L presses with
+            // animations disabled) supersedes this layout: stop waiting,
+            // never flash focus for the stale intermediate selection, and let
+            // the next job overwrite the queued positions.
+            var superseded = false
             let deadline = ProcessInfo.processInfo.systemUptime + 0.45
             for plan in plans {
+                if hasPendingJob() {
+                    superseded = true
+                    break
+                }
                 let remaining = max(0.01, deadline - ProcessInfo.processInfo.systemUptime)
                 let outcome = plan.channel.waitUntilIdle(timeout: remaining)
                 if !outcome.idle {
@@ -654,7 +671,7 @@ public final class WindowDriver {
                 }
             }
 
-            if let focusWindow {
+            if !superseded, let focusWindow {
                 if !AXBridge.focusWindow(focusWindow.axElement, pid: focusWindow.pid) {
                     failures.append(
                         DriverFailure(windowID: focusWindow.id, message: "Could not activate window")
@@ -782,7 +799,8 @@ public final class WindowDriver {
                     widths: frameSizes.map(\.width),
                     activeIndex: context.activeIndex,
                     anchoredActiveX: context.anchoredActiveX,
-                    anchoredWindowIndex: context.anchoredWindowIndex
+                    anchoredWindowIndex: context.anchoredWindowIndex,
+                    gap: context.windowGap
                 )
                 for (index, _) in plans.enumerated() {
                     let size = frameSizes[index]
@@ -910,7 +928,8 @@ public final class WindowDriver {
                 widths: finalSizes.map(\.width),
                 activeIndex: context.activeIndex,
                 anchoredActiveX: context.anchoredActiveX,
-                anchoredWindowIndex: context.anchoredWindowIndex
+                anchoredWindowIndex: context.anchoredWindowIndex,
+                gap: context.windowGap
             )
             var correctionPlans: [LayoutPlan] = []
             for (index, plan) in plans.enumerated() {

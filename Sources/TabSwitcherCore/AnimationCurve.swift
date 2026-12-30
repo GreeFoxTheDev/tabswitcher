@@ -40,6 +40,13 @@ public struct AnimationCurve: Equatable, Sendable {
 
     public var isAnimated: Bool { duration > 0 }
 
+    /// Returns a copy whose duration is divided by `speed` (2x speed = half
+    /// the duration). Non-positive speeds leave the curve unchanged.
+    public func scaled(speed: Double) -> AnimationCurve {
+        guard speed > 0, duration > 0 else { return self }
+        return AnimationCurve(duration: duration / speed, easing: easing)
+    }
+
     /// Eased progress in `0...1` for the given elapsed time since the animation
     /// started. Instant curves always report 1.
     public func progress(at elapsed: TimeInterval) -> Double {

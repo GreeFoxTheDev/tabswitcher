@@ -1,6 +1,8 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import Foundation
+import TabSwitcherWindowKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let permissions = PermissionManager()
@@ -13,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let preferences = Preferences()
     private var lastToggleTime: TimeInterval = 0
+    private var signalSources: [DispatchSourceSignal] = []
+    private var recoveryInFlight = false
 
     // MARK: Lifecycle
 
@@ -34,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
         modeController.animationCrossfadeDuration =
             preferences.animationCrossfadeMilliseconds / 1000.0
+        modeController.windowGap = CGFloat(preferences.windowGap)
+        modeController.slideSpeed = preferences.slideSpeed
         preferences.onChange = { [weak self] in
             self?.preferencesChanged()
         }
@@ -45,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding = OnboardingWindowController(permissions: permissions, preferences: preferences)
 
         hotKeys = HotKeyManager()
+        hotKeys.setCustomBindings(preferences.customShortcuts)
         hotKeys.setEscapeEnabled(preferences.escapeCancelsEnabled)
         hotKeys.onAction = { [weak self] action in
             self?.handleHotKey(action)
@@ -92,19 +99,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         permissions.start()
 
+        installSignalHandlers()
         updateLayoutDescription()
         hotKeys.start()
 
         let trusted = permissions.refresh()
         refreshUI()
 
-        onboarding.show()
-        if !trusted {
-            // Registers the app in the Accessibility list and shows macOS's
-            // standard explanation. The user still has to flip the switch in
-            // System Settings.
-            permissions.refresh(prompt: true)
-            refreshUI()
+        if let snapshot = RecoveryStore.load() {
+            if trusted {
+                recoverPendingSession(snapshot)
+            } else {
+                onboarding.show(
+                    notice: "A previous TabSwitcher session ended unexpectedly. Grant Accessibility access to restore the saved window positions."
+                )
+                permissions.refresh(prompt: true)
+                refreshUI()
+            }
+        } else {
+            onboarding.show()
+            if !trusted {
+                // Registers the app in the Accessibility list and shows macOS's
+                // standard explanation. The user still has to flip the switch in
+                // System Settings.
+                permissions.refresh(prompt: true)
+                refreshUI()
+            }
+        }
+    }
+
+    private func installSignalHandlers() {
+        for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
+            signal(signalNumber, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+            source.setEventHandler { [weak self] in
+                self?.modeController.restoreForTermination()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    private func recoverPendingSession(_ snapshot: RecoverySnapshot) {
+        guard !recoveryInFlight else { return }
+        recoveryInFlight = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = RecoveryRestorer.restore(snapshot)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.recoveryInFlight = false
+                if result.failed == 0 {
+                    RecoveryStore.clear()
+                }
+                let total = result.restored + result.skipped + result.failed
+                var message = "Recovered a previous session: restored \(result.restored) of \(total) window\(total == 1 ? "" : "s")"
+                if result.skipped > 0 { message += ", \(result.skipped) skipped" }
+                if result.failed > 0 {
+                    message += ", \(result.failed) unavailable — will retry on next launch"
+                }
+                self.modeController.noteRecoveryStatus(message)
+                self.onboarding.showRecoveryNotice(message)
+                self.refreshUI()
+            }
         }
     }
 
@@ -212,6 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if current {
             onboarding.state.notice = nil
             refreshUI()
+            if let snapshot = RecoveryStore.load() {
+                recoverPendingSession(snapshot)
+            }
             return
         }
 
@@ -248,6 +308,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
         modeController.animationCrossfadeDuration =
             preferences.animationCrossfadeMilliseconds / 1000.0
+        modeController.windowGap = CGFloat(preferences.windowGap)
+        modeController.slideSpeed = preferences.slideSpeed
+        hotKeys?.setCustomBindings(preferences.customShortcuts)
         hotKeys?.setEscapeEnabled(preferences.escapeCancelsEnabled)
         refreshUI()
     }
@@ -263,18 +326,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !hotKeys.failedActions.isEmpty {
-            let names = hotKeys.failedActions.sorted { $0.rawValue < $1.rawValue }.map { action -> String in
-                switch action {
-                case .toggleMode: return "⌥Z"
-                case .focusLeft: return "⌥H"
-                case .focusRight: return "⌥L"
-                case .moveLeft: return "⌥⇧H"
-                case .moveRight: return "⌥⇧L"
-                case .growWindow: return "⌥⇧="
-                case .shrinkWindow: return "⌥⇧-"
-                case .cancel: return "Esc"
-                }
-            }.joined(separator: ", ")
+            let names = hotKeys.failedActions
+                .sorted { $0.rawValue < $1.rawValue }
+                .map { hotKeys.displayLabel(for: $0) }
+                .joined(separator: ", ")
             description += " Could not register \(names); another app may already own \(hotKeys.failedActions.count == 1 ? "it" : "them")."
         }
 

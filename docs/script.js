@@ -2,8 +2,6 @@
   const demo = document.getElementById('demo');
   const strip = document.getElementById('strip');
   const cards = Array.from(document.querySelectorAll('.window-card'));
-  const hudDots = Array.from(document.querySelectorAll('.hud-dot'));
-  const status = document.getElementById('demo-status');
   const prevButton = document.getElementById('demo-prev');
   const nextButton = document.getElementById('demo-next');
 
@@ -18,13 +16,6 @@
       card.classList.toggle('is-active', index === active);
       card.setAttribute('aria-hidden', index === active ? 'false' : 'true');
     });
-    hudDots.forEach((dot, index) => {
-      dot.classList.toggle('active', index === active);
-    });
-    if (status) {
-      const label = cards[active].dataset.app || 'Window';
-      status.textContent = `Active: ${label}`;
-    }
     const container = strip.parentElement;
     if (!container) return;
     const card = cards[active];

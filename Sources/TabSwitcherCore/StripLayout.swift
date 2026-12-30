@@ -113,7 +113,8 @@ public enum StripLayoutEngine {
         widths: [CGFloat],
         activeIndex: Int,
         anchoredActiveX: CGFloat? = nil,
-        anchoredWindowIndex: Int? = nil
+        anchoredWindowIndex: Int? = nil,
+        gap: CGFloat = 0
     ) -> PackedStripLayout {
         let usable = display.usableFrame
         let sanitized = widths.map { max(0, $0) }
@@ -123,7 +124,8 @@ public enum StripLayoutEngine {
 
         let count = sanitized.count
         let index = min(max(activeIndex, 0), count - 1)
-        let activeStart = sanitized[0..<index].reduce(0, +)
+        let safeGap = max(0, gap)
+        let activeStart = sanitized[0..<index].reduce(0, +) + safeGap * CGFloat(index)
         let activeWidth = sanitized[index]
         let epsilon: CGFloat = 0.0001
         var xs: [CGFloat] = []
@@ -133,22 +135,26 @@ public enum StripLayoutEngine {
         if let anchoredActiveX {
             let anchorIndex = min(max(anchoredWindowIndex ?? index, 0), count - 1)
             let anchorStart = sanitized[0..<anchorIndex].reduce(0, +)
+                + safeGap * CGFloat(anchorIndex)
             let stripStartX = anchoredActiveX - anchorStart
             offset = usable.minX - stripStartX
             var cursor: CGFloat = 0
-            for width in sanitized {
+            for (position, width) in sanitized.enumerated() {
                 xs.append(stripStartX + cursor)
                 cursor += width
+                if position < count - 1 { cursor += safeGap }
             }
         } else {
             let totalWidth = sanitized.reduce(0, +)
+                + safeGap * CGFloat(max(0, count - 1))
             let maxOffset = max(0, totalWidth - usable.width)
             let desiredOffset = activeStart + activeWidth / 2 - usable.width / 2
             offset = min(max(desiredOffset, 0), maxOffset)
             var cursor: CGFloat = 0
-            for width in sanitized {
+            for (position, width) in sanitized.enumerated() {
                 xs.append(usable.minX + cursor - offset)
                 cursor += width
+                if position < count - 1 { cursor += safeGap }
             }
         }
 

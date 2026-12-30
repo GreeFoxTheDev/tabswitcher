@@ -233,6 +233,45 @@ final class StripLayoutTests: XCTestCase {
         XCTAssertEqual(packed.placements[2], .visible(slotX: 860))
     }
 
+    func testPackedGapSeparatesWindowsEqually() {
+        let gap: CGFloat = 12
+        let widths: [CGFloat] = [500, 500, 500]
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: widths,
+            activeIndex: 1,
+            gap: gap
+        )
+        guard case .visible(let x0) = packed.placements[0],
+              case .visible(let x1) = packed.placements[1],
+              case .visible(let x2) = packed.placements[2] else {
+            return XCTFail("Expected all three gapped windows to be visible")
+        }
+        XCTAssertEqual(x1 - (x0 + widths[0]), gap, accuracy: 0.001)
+        XCTAssertEqual(x2 - (x1 + widths[1]), gap, accuracy: 0.001)
+        XCTAssertEqual(x1 + widths[1] / 2, display.usableFrame.midX, accuracy: 0.001)
+    }
+
+    func testPackedGapAnchoredLayoutKeepsGapAroundResizedWindow() {
+        let gap: CGFloat = 12
+        let widths: [CGFloat] = [500, 600, 500]
+        let packed = StripLayoutEngine.makePackedLayout(
+            display: display,
+            widths: widths,
+            activeIndex: 1,
+            anchoredActiveX: 450,
+            anchoredWindowIndex: 1,
+            gap: gap
+        )
+        XCTAssertEqual(packed.placements[1], .visible(slotX: 450))
+        guard case .visible(let x0) = packed.placements[0],
+              case .visible(let x2) = packed.placements[2] else {
+            return XCTFail("Expected visible neighbours around anchored window")
+        }
+        XCTAssertEqual(x0 + widths[0] + gap, 450, accuracy: 0.001)
+        XCTAssertEqual(450 + widths[1] + gap, x2, accuracy: 0.001)
+    }
+
     func testPackedRetinaFramesSnapFlushWithoutSeams() {
         let retina = DisplayGeometry(
             usableFrame: CGRect(x: 0, y: 25, width: 1512, height: 907),
