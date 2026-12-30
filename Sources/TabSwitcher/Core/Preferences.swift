@@ -23,39 +23,12 @@ enum HUDDockBehavior: String, CaseIterable, Identifiable {
 /// User preferences shared between the menu-bar menu and the settings window.
 /// Values are stored in `UserDefaults` and changes are forwarded immediately.
 final class Preferences: ObservableObject {
-    static let animationsKey = "animationsEnabled"
     static let resizeAnimationsKey = "resizeAnimationsEnabled"
-    static let crossfadeMillisecondsKey = "animationCrossfadeMilliseconds"
     static let showHUDKey = "showHUD"
     static let hudDockBehaviorKey = "hudDockBehavior"
     static let escapeCancelsKey = "escapeCancelsEnabled"
     static let customShortcutsKey = "customShortcuts"
     static let windowGapKey = "windowGap"
-    static let slideSpeedKey = "slideSpeed"
-
-    /// Whether window transitions slide. Default is on.
-    @Published var animationsEnabled: Bool {
-        didSet {
-            guard oldValue != animationsEnabled else { return }
-            defaults.set(animationsEnabled, forKey: Self.animationsKey)
-            onChange?()
-        }
-    }
-
-    /// Duration in milliseconds of the snapshot-overlay cross-fade after real
-    /// windows/focus commit. Clamped to 100...300 ms; default 120 ms.
-    @Published var animationCrossfadeMilliseconds: Double {
-        didSet {
-            let clamped = min(max(animationCrossfadeMilliseconds, 100), 300)
-            if clamped != animationCrossfadeMilliseconds {
-                animationCrossfadeMilliseconds = clamped
-                return
-            }
-            guard oldValue != animationCrossfadeMilliseconds else { return }
-            defaults.set(animationCrossfadeMilliseconds, forKey: Self.crossfadeMillisecondsKey)
-            onChange?()
-        }
-    }
 
     /// Whether keyboard/mouse resizing animates the active window and the
     /// neighbours shifting around it. Default is on.
@@ -128,21 +101,6 @@ final class Preferences: ObservableObject {
         }
     }
 
-    /// Multiplier for the slide animation speed (0.5x slower ... 2.0x faster).
-    /// Default 1.0.
-    @Published var slideSpeed: Double {
-        didSet {
-            let clamped = min(max(slideSpeed, 0.5), 2.0)
-            if clamped != slideSpeed {
-                slideSpeed = clamped
-                return
-            }
-            guard oldValue != slideSpeed else { return }
-            defaults.set(slideSpeed, forKey: Self.slideSpeedKey)
-            onChange?()
-        }
-    }
-
 
     private let defaults: UserDefaults
     /// Called after a preference was changed and persisted.
@@ -150,23 +108,10 @@ final class Preferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        if defaults.object(forKey: Self.animationsKey) != nil {
-            animationsEnabled = defaults.bool(forKey: Self.animationsKey)
-        } else {
-            animationsEnabled = true
-        }
         if defaults.object(forKey: Self.resizeAnimationsKey) != nil {
             resizeAnimationsEnabled = defaults.bool(forKey: Self.resizeAnimationsKey)
         } else {
             resizeAnimationsEnabled = true
-        }
-        if defaults.object(forKey: Self.crossfadeMillisecondsKey) != nil {
-            animationCrossfadeMilliseconds = min(
-                max(defaults.double(forKey: Self.crossfadeMillisecondsKey), 100),
-                300
-            )
-        } else {
-            animationCrossfadeMilliseconds = 120
         }
         showHUD = defaults.bool(forKey: Self.showHUDKey)
         if let raw = defaults.string(forKey: Self.hudDockBehaviorKey),
@@ -180,11 +125,6 @@ final class Preferences: ObservableObject {
             windowGap = min(max(defaults.double(forKey: Self.windowGapKey), 0), 120)
         } else {
             windowGap = 12
-        }
-        if defaults.object(forKey: Self.slideSpeedKey) != nil {
-            slideSpeed = min(max(defaults.double(forKey: Self.slideSpeedKey), 0.5), 2.0)
-        } else {
-            slideSpeed = 1.0
         }
         var loadedShortcuts: [HotKeyAction: ShortcutBinding] = [:]
         if let data = defaults.data(forKey: Self.customShortcutsKey),

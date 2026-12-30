@@ -34,12 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        modeController.animationsEnabled = preferences.animationsEnabled
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
-        modeController.animationCrossfadeDuration =
-            preferences.animationCrossfadeMilliseconds / 1000.0
         modeController.windowGap = CGFloat(preferences.windowGap)
-        modeController.slideSpeed = preferences.slideSpeed
         preferences.onChange = { [weak self] in
             self?.preferencesChanged()
         }
@@ -71,9 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusBar.onToggleHUD = { [weak self] in
             self?.preferences.showHUD.toggle()
-        }
-        statusBar.onToggleAnimations = { [weak self] in
-            self?.preferences.animationsEnabled.toggle()
         }
         statusBar.onToggleResizeAnimations = { [weak self] in
             self?.preferences.resizeAnimationsEnabled.toggle()
@@ -304,12 +297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func preferencesChanged() {
-        modeController.animationsEnabled = preferences.animationsEnabled
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
-        modeController.animationCrossfadeDuration =
-            preferences.animationCrossfadeMilliseconds / 1000.0
         modeController.windowGap = CGFloat(preferences.windowGap)
-        modeController.slideSpeed = preferences.slideSpeed
         hotKeys?.setCustomBindings(preferences.customShortcuts)
         hotKeys?.setEscapeEnabled(preferences.escapeCancelsEnabled)
         refreshUI()
@@ -343,7 +332,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusText: modeController.statusText,
             modeActive: modeController.isActive,
             showHUD: preferences.showHUD,
-            animationsEnabled: preferences.animationsEnabled,
             resizeAnimationsEnabled: preferences.resizeAnimationsEnabled,
             escapeCancelsEnabled: preferences.escapeCancelsEnabled
         )

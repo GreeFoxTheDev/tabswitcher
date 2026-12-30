@@ -46,22 +46,14 @@ final class ModeController {
     /// hidden from the active strip and never moved while dormant.
     private var dormantIDs: Set<WindowID> = []
 
-    /// Set by the app from the "Animate transitions" preference. When false
-    /// (or when Reduce Motion is enabled) all layouts are instant.
-    var animationsEnabled = true
     /// Set by the app from the "Animate resizing" preference. When false (or
     /// when Reduce Motion is enabled) size changes snap immediately.
     var resizeAnimationsEnabled = true
-    /// Duration of the post-commit snapshot overlay cross-fade (100...300 ms).
-    var animationCrossfadeDuration: TimeInterval = 0.12
-    /// Multiplier for animation duration (0.5x...2.0x). Default 1.0.
-    var slideSpeed: Double = 1.0
     /// Gap in pixels between neighbouring windows (0...120). Default 12.
     var windowGap: CGFloat = 12 {
         didSet {
-            guard oldValue != windowGap,
-                  isActive, !isSpacePaused, !overlayTransitionActive else { return }
-            submitLayout(focus: false, animation: .update, guardResize: true)
+            guard oldValue != windowGap, isActive, !isSpacePaused else { return }
+            submitLayout(focus: false, guardResize: true)
         }
     }
 
@@ -153,13 +145,7 @@ final class ModeController {
     private let driver = WindowDriver()
     private let closeMonitor = WindowCloseMonitor()
     private let recoveryWatchdog = CrashRecoveryWatchdog()
-    private let snapshotCache = WindowSnapshotCache()
-    private let slideOverlay = SlideOverlayController()
     private var restoreSubmissionPending = false
-    private var overlayTransitionActive = false
-    private var overlayRequest: DriverRequest?
-    private var overlayCommitRevision: UInt64?
-    private var overlayGeneration: Int = 0
 
     private var scanTimer: Timer?
     private var scanInFlight = false
@@ -195,8 +181,8 @@ final class ModeController {
         closeMonitor.onWindowDestroyed = { [weak self] id in
             self?.handleClosedWindows([id])
         }
-        // Cmd+Tab / app activation changes should start the same smooth
-        // overlay slide immediately instead of waiting for the 300 ms scan.
+        // Cmd+Tab / app activation changes are adopted immediately instead of
+        // waiting for the 300 ms scan.
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
@@ -263,11 +249,9 @@ final class ModeController {
         guard let index = visible.firstIndex(of: current) else { return }
         let target = visible[(index + offset + visible.count) % visible.count]
         guard target != order.activeID else { return }
-        // Capture the outgoing window's thumbnail as focus leaves it.
-        prefetchSnapshots(for: visibleWindows)
         order.select(target)
         syncWindowsWithOrder()
-        submitLayout(focus: true, animation: .focus)
+        submitLayout(focus: true)
     }
 
     func moveLeft() {
@@ -288,7 +272,7 @@ final class ModeController {
         let neighbor = visible[targetIndex]
         guard order.swap(active, neighbor) else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true, animation: .reorder)
+        submitLayout(focus: true)
     }
 
     /// Focuses a specific managed window, used by clicking a HUD tab.
@@ -296,10 +280,9 @@ final class ModeController {
         guard isActive, !isSpacePaused,
               order.ids.contains(id), !dormantIDs.contains(id),
               order.activeID != id else { return }
-        prefetchSnapshots(for: visibleWindows)
         order.select(id)
         syncWindowsWithOrder()
-        submitLayout(focus: true, animation: .focus)
+        submitLayout(focus: true)
     }
 
     /// Option+Shift+=: widen the active window. Neighbours keep their sizes and
@@ -331,7 +314,6 @@ final class ModeController {
         windowWidths[activeID] = updated
         submitLayout(
             focus: true,
-            animation: .resize,
             usesResizeAnimation: true,
             guardResize: true
         )
@@ -463,8 +445,7 @@ final class ModeController {
         persistRecoverySnapshot()
         startScanTimer()
         startResizeMonitor()
-        prefetchSnapshots(for: visibleWindows)
-        submitLayout(focus: true, animation: .entry, guardResize: true)
+        submitLayout(focus: true, guardResize: true)
     }
 
     // MARK: Leaving
@@ -628,16 +609,12 @@ final class ModeController {
               let display = DisplayProvider.primaryDisplay() else { return }
         geometry = display.geometry
         sessionScreen = display.screen
-        if overlayTransitionActive {
-            applyOverlayFramesToModel()
-            cancelOverlayForInstantLayout()
-        }
         let maxWidth = display.geometry.usableFrame.width
         for id in windowWidths.keys {
             windowWidths[id] = min(windowWidths[id] ?? maxWidth, maxWidth)
         }
         guard !isSpacePaused else { return }
-        submitLayout(focus: false, animation: .instant, guardResize: true)
+        submitLayout(focus: false, guardResize: true)
     }
 
     func noteRecoveryStatus(_ message: String) {
@@ -649,12 +626,6 @@ final class ModeController {
     private func clearSessionState() {
         activeScanToken = nil
         scanInFlight = false
-        overlayGeneration &+= 1
-        overlayTransitionActive = false
-        overlayRequest = nil
-        overlayCommitRevision = nil
-        slideOverlay.hide()
-        snapshotCache.clear()
         windows = []
         order = StripOrder()
         geometry = nil
@@ -711,7 +682,6 @@ final class ModeController {
 
     private func pollWindowInteraction() {
         guard isActive, !isEntering, !isSpacePaused,
-              !overlayTransitionActive,
               !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
@@ -769,7 +739,7 @@ final class ModeController {
         session: UUID
     ) {
         resizeCheckInFlight = false
-        guard isActive, !isSpacePaused, !overlayTransitionActive,
+        guard isActive, !isSpacePaused,
               self.sessionID == session,
               Date() >= ignoreObservedResizeUntil,
               let geometry else { return }
@@ -781,10 +751,9 @@ final class ModeController {
            order.ids.contains(focusedID),
            !dormantIDs.contains(focusedID),
            order.activeID != focusedID {
-            prefetchSnapshots(for: visibleWindows)
-            order.select(focusedID)
+                order.select(focusedID)
             syncWindowsWithOrder()
-            submitLayout(focus: false, animation: .focus, guardResize: true)
+            submitLayout(focus: false, guardResize: true)
             return
         }
         let usable = geometry.usableFrame
@@ -855,11 +824,10 @@ final class ModeController {
         }
         // Pin the dragged/resized window's left edge exactly where the user
         // put it, and snap neighbours to the packed result immediately. No
-        // slide animation runs here: any delay would visibly open a gap while
-        // the user is still dragging.
+        // animation runs here: any delay would visibly open a gap while the
+        // user is still dragging.
         submitLayout(
             focus: false,
-            animation: .instant,
             usesResizeAnimation: false,
             guardResize: false,
             anchoredActiveX: adoption.frame.minX,
@@ -878,7 +846,7 @@ final class ModeController {
 
     private func scheduleScan() {
         guard isActive, !scanInFlight, !isEntering,
-              !overlayTransitionActive, let geometry else { return }
+              let geometry else { return }
         scanInFlight = true
         let token = UUID()
         activeScanToken = token
@@ -1014,8 +982,6 @@ final class ModeController {
         // should eject a real window from the carousel. Dormant windows are
         // on another Space and are preserved rather than removed.
         var removedIDs: [WindowID] = []
-        var closingSnapshots: [WindowID: CGImage] = [:]
-        var closingFrames: [WindowID: CGRect] = [:]
         for id in order.ids {
             if dormantIDs.contains(id) {
                 missingScanCounts[id] = nil
@@ -1040,14 +1006,6 @@ final class ModeController {
         if !removedIDs.isEmpty {
             let previousActiveID = order.activeID
             let activeWasRemoved = previousActiveID.map { removedIDs.contains($0) } ?? false
-            for id in removedIDs {
-                if let image = snapshotCache.snapshot(for: id) {
-                    closingSnapshots[id] = image
-                }
-                if let window = windows.first(where: { $0.id == id }) {
-                    closingFrames[id] = window.frame
-                }
-            }
             pruneClosedWindows(Set(removedIDs))
             structureChanged = true
 
@@ -1098,8 +1056,7 @@ final class ModeController {
            !dormantIDs.contains(observed),
            order.activeID != observed {
             // Capture the outgoing window right as focus moves away.
-            prefetchSnapshots(for: visibleWindows)
-            order.select(observed)
+                order.select(observed)
             structureChanged = true
             // The user already focused this window; do not fight the OS.
         }
@@ -1144,24 +1101,20 @@ final class ModeController {
             // Returning to the session Space: restore the preserved packed
             // layout (a window may have been restored to a different frame by
             // macOS after leaving full-screen).
-            submitLayout(focus: false, animation: .update, guardResize: true)
+            submitLayout(focus: false, guardResize: true)
         } else if structureChanged || resizeAdopted {
             if structureChanged {
                 let count = visibleWindows.count
                 lastStatusMessage = "Managing \(count) window\(count == 1 ? "" : "s")"
                 submitLayout(
                     focus: shouldFocus,
-                    animation: .update,
-                    guardResize: true,
-                    closingSnapshots: closingSnapshots,
-                    closingFrames: closingFrames
+                    guardResize: true
                 )
             } else if resizeAdopted {
                 // Fallback for an edge resize the fast probe missed: keep the
                 // resized window anchored and glue neighbours instantly.
                 submitLayout(
                     focus: false,
-                    animation: .instant,
                     usesResizeAnimation: false,
                     guardResize: false,
                     anchoredActiveX: anchoredResizeX,
@@ -1232,7 +1185,6 @@ final class ModeController {
             windowWidths.removeValue(forKey: id)
             effectiveMinWidths.removeValue(forKey: id)
             effectiveMaxWidths.removeValue(forKey: id)
-            snapshotCache.remove(id)
         }
         if var saved = snapshot {
             saved.savedWindows.removeAll { targets.contains($0.id) }
@@ -1258,23 +1210,6 @@ final class ModeController {
         guard !targets.isEmpty else { return }
         let previousActiveID = order.activeID
         let activeWasRemoved = previousActiveID.map(targets.contains) ?? false
-        let wasOverlay = overlayTransitionActive
-        var closingSnapshots: [WindowID: CGImage] = [:]
-        var closingFrames: [WindowID: CGRect] = [:]
-        for id in targets {
-            if let image = snapshotCache.snapshot(for: id) {
-                closingSnapshots[id] = image
-            }
-            if let window = windows.first(where: { $0.id == id }) {
-                closingFrames[id] = window.frame
-            }
-        }
-        if wasOverlay {
-            // Closed window during an active slide: cancel immediately and
-            // reflow the survivors without waiting for commit.
-            applyOverlayFramesToModel()
-            cancelOverlayForInstantLayout()
-        }
         pruneClosedWindows(targets)
         syncCloseMonitor()
         if order.ids.isEmpty {
@@ -1294,10 +1229,7 @@ final class ModeController {
         }
         submitLayout(
             focus: activeWasRemoved,
-            animation: wasOverlay ? .instant : .update,
-            guardResize: true,
-            closingSnapshots: wasOverlay ? [:] : closingSnapshots,
-            closingFrames: wasOverlay ? [:] : closingFrames
+            guardResize: true
         )
     }
 
@@ -1324,42 +1256,21 @@ final class ModeController {
 
     private func submitLayout(
         focus: Bool,
-        animation: AnimationCurve,
         usesResizeAnimation: Bool = false,
         guardResize: Bool = true,
         anchoredActiveX: CGFloat? = nil,
         anchoredWindowIndex: Int? = nil,
-        closingSnapshots: [WindowID: CGImage] = [:],
-        closingFrames: [WindowID: CGRect] = [:],
         notify: Bool = true
     ) {
         let resolved = usesResizeAnimation
-            ? resolvedResizeAnimation(animation)
-            : resolvedAnimation(animation)
+            ? resolvedResizeAnimation()
+            : .instant
         if guardResize {
-            // Ignore our own animated/instant layout frames while they settle
-            // so they are never mistaken for a mouse drag or edge resize.
+            // Ignore our own layout frames while they settle so they are never
+            // mistaken for a mouse drag or edge resize.
             let margin: TimeInterval = resolved.isAnimated ? 0.35 : 0.20
             let until = Date().addingTimeInterval(resolved.duration + margin)
             ignoreObservedResizeUntil = max(ignoreObservedResizeUntil, until)
-        }
-        let wantsOverlay = resolved.isAnimated
-            && !usesResizeAnimation
-            && anchoredActiveX == nil
-        // When sliding transitions are off, focus changes still cross-fade:
-        // keep a static snapshot of the current layout, commit the real
-        // windows instantly behind it, then fade the overlay out.
-        let crossfadeOnly = animation == .focus
-            && !resolved.isAnimated
-            && !usesResizeAnimation
-            && anchoredActiveX == nil
-            && !animationsEnabled
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if overlayTransitionActive, !wantsOverlay, !crossfadeOnly {
-            // A live resize/drag superseded an overlay slide: reconcile the
-            // model with what is visually on screen, then hide the overlay.
-            applyOverlayFramesToModel()
-            cancelOverlayForInstantLayout()
         }
         guard let request = makeLayoutRequest(
             focus: focus,
@@ -1370,37 +1281,7 @@ final class ModeController {
         ) else {
             return
         }
-        if wantsOverlay {
-            if presentOverlay(
-                request: request,
-                animation: resolved,
-                closingSnapshots: closingSnapshots,
-                closingFrames: closingFrames
-            ) {
-                if notify {
-                    onStateChanged?()
-                }
-                return
-            }
-            // No GPU overlay available/ready: sideways transitions are
-            // animation-less. There is deliberately no live-AX slide fallback.
-            if overlayTransitionActive {
-                applyOverlayFramesToModel()
-                cancelOverlayForInstantLayout()
-            }
-            driver.submitLayout(request.withAnimation(.instant, animatesWindowResize: false))
-        } else if crossfadeOnly, presentCrossfadeOverlay(request: request) {
-            if notify {
-                onStateChanged?()
-            }
-            return
-        } else {
-            if overlayTransitionActive {
-                applyOverlayFramesToModel()
-                cancelOverlayForInstantLayout()
-            }
-            driver.submitLayout(request)
-        }
+        driver.submitLayout(request)
         if notify {
             onStateChanged?()
         }
@@ -1409,21 +1290,15 @@ final class ModeController {
     // MARK: External focus (Cmd+Tab, app/window activation)
 
     private func handleExternalActivation() {
-        guard isActive, !isEntering, !isSpacePaused, !overlayTransitionActive else { return }
-        // Ignore activation notifications caused by our own focus calls. With
-        // animations off there is no overlay guard, so a late notification for
-        // an intermediate target (after another Opt+H/L press) would otherwise
-        // select that old window and bounce the strip back and forth.
+        guard isActive, !isEntering, !isSpacePaused else { return }
+        // Ignore activation notifications caused by our own focus calls. A
+        // late notification for an intermediate target (after another Opt+H/L
+        // press) would otherwise select that old window and bounce the strip.
         guard Date() >= ignoreObservedFocusUntil else { return }
-        // Refresh thumbnails at focus-loss time so the outgoing window's last
-        // content is available for closing/exit animations.
-        prefetchSnapshots(for: visibleWindows)
         let session = sessionID
         let activeID = order.activeID
         let candidates = visibleWindows.map { (id: $0.id, element: $0.axElement) }
         guard !candidates.isEmpty else { return }
-        // Probe synchronously in this notification turn so the overlay covers
-        // the real window before macOS can paint a one-frame active flash.
         let focused = WindowGeometryProbe.focusedWindow()
         let targetID = focused.flatMap { focusedElement in
             candidates.first { CFEqual($0.element, focusedElement) }?.id
@@ -1440,7 +1315,7 @@ final class ModeController {
         session: UUID,
         previousActiveID: WindowID?
     ) {
-        guard isActive, !isEntering, !isSpacePaused, !overlayTransitionActive,
+        guard isActive, !isEntering, !isSpacePaused,
               Date() >= ignoreObservedFocusUntil,
               sessionID == session,
               let targetID,
@@ -1448,240 +1323,21 @@ final class ModeController {
               !dormantIDs.contains(targetID),
               order.activeID != targetID,
               order.activeID == previousActiveID else { return }
-        prefetchSnapshots(for: visibleWindows)
         order.select(targetID)
         syncWindowsWithOrder()
-        // The OS already focused this window; slide/layout to center it but do
-        // not steal/refocus at settle (focus: false).
-        submitLayout(focus: false, animation: .focus, guardResize: true)
+        // The OS already focused this window; layout to center it but do not
+        // steal/refocus at settle (focus: false).
+        submitLayout(focus: false, guardResize: true)
     }
 
-    // MARK: Compositor overlay sliding
-
-    private func prefetchSnapshots(for windows: [ManagedWindow]) {
-        // Thumbnails are used by the compositor overlay, including the focus
-        // crossfade which stays enabled when sliding transitions are off.
-        // Skip ScreenCaptureKit captures only when Reduce Motion forces every
-        // transition to be instant.
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let geometry, let screen = sessionScreen, !windows.isEmpty else { return }
-        let snapshotWindows = windows.map {
-            SnapshotWindow(id: $0.id, frame: $0.frame)
+    /// Resize animation requires the "Animate window resizing" preference and
+    /// is skipped when macOS Reduce Motion is enabled.
+    private func resolvedResizeAnimation() -> AnimationCurve {
+        guard resizeAnimationsEnabled,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return .instant
         }
-        snapshotCache.prefetch(windows: snapshotWindows, geometry: geometry, screen: screen)
-    }
-
-    private func overlayTargetFrames(for request: DriverRequest) -> [WindowID: CGRect]? {
-        guard let activeIndex = request.packedActiveIndex,
-              let widths = request.windowWidths,
-              !request.windows.isEmpty,
-              widths.count == request.windows.count else { return nil }
-        let layout = StripLayoutEngine.makePackedLayout(
-            display: request.geometry,
-            widths: widths.map { max(0, $0) },
-            activeIndex: activeIndex,
-            anchoredActiveX: request.anchoredActiveX,
-            anchoredWindowIndex: request.anchoredWindowIndex,
-            gap: request.windowGap
-        )
-        let height = max(0, request.geometry.usableFrame.height)
-        var frames: [WindowID: CGRect] = [:]
-        frames.reserveCapacity(request.windows.count)
-        for (index, window) in request.windows.enumerated() {
-            let width = max(0, widths[index])
-            let size = CGSize(width: width, height: height)
-            let frame = StripLayoutEngine.targetFrame(
-                for: layout.placements[index],
-                actualSize: size,
-                display: request.geometry,
-                slotWidth: size.width
-            )
-            frames[window.id] = frame
-        }
-        return frames
-    }
-
-    /// Crossfade-only focus transition: show the current layout as a static
-    /// snapshot overlay, commit the target layout/focus instantly behind it,
-    /// and let `layoutFinished` fade the overlay out over the configured
-    /// crossfade duration. Returns false when the overlay is unavailable.
-    private func presentCrossfadeOverlay(request: DriverRequest) -> Bool {
-        guard let geometry,
-              let screen = sessionScreen else {
-            return false
-        }
-        let ids = request.windows.map(\.id)
-        guard snapshotCache.hasSnapshots(for: ids),
-              let backdrop = snapshotCache.backdrop else { return false }
-        if slideOverlay.isPresented {
-            let existing = Set(slideOverlay.presentedWindowIDs)
-            guard existing == Set(ids) else { return false }
-        }
-        var snapshots: [WindowID: CGImage] = [:]
-        snapshots.reserveCapacity(ids.count)
-        for id in ids {
-            guard let image = snapshotCache.snapshot(for: id) else { return false }
-            snapshots[id] = image
-        }
-        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
-        var startFrames: [WindowID: CGRect] = [:]
-        startFrames.reserveCapacity(ids.count)
-        for window in request.windows {
-            startFrames[window.id] = byID[window.id]?.frame ?? window.knownFrame
-        }
-
-        if !slideOverlay.isPresented {
-            slideOverlay.show(
-                snapshots: snapshots,
-                backdrop: backdrop,
-                screen: screen,
-                geometry: geometry
-            )
-        }
-        slideOverlay.hold(frames: startFrames)
-
-        overlayGeneration &+= 1
-        overlayTransitionActive = true
-        overlayRequest = request
-        overlayCommitRevision = nil
-        let margin: TimeInterval = 0.35
-        let total = max(animationCrossfadeDuration, 0.1) + margin
-        ignoreObservedResizeUntil = max(
-            ignoreObservedResizeUntil,
-            Date().addingTimeInterval(total)
-        )
-        driver.submitLayout(request.withAnimation(.instant, animatesWindowResize: false))
-        return true
-    }
-
-    /// Presents a GPU-composited snapshot slide when Screen Recording is
-    /// available and every window has a cached snapshot. Returns false when
-    /// the caller should submit an animation-less instant layout.
-    private func presentOverlay(
-        request: DriverRequest,
-        animation: AnimationCurve,
-        closingSnapshots: [WindowID: CGImage] = [:],
-        closingFrames: [WindowID: CGRect] = [:]
-    ) -> Bool {
-        guard animation.isAnimated,
-              let geometry,
-              let screen = sessionScreen,
-              let targets = overlayTargetFrames(for: request) else {
-            return false
-        }
-        let ids = request.windows.map(\.id)
-        guard snapshotCache.hasSnapshots(for: ids),
-              let backdrop = snapshotCache.backdrop else { return false }
-        if slideOverlay.isPresented {
-            let existing = Set(slideOverlay.presentedWindowIDs)
-            guard closingSnapshots.isEmpty, existing == Set(ids) else { return false }
-        }
-        var snapshots: [WindowID: CGImage] = [:]
-        snapshots.reserveCapacity(ids.count + closingSnapshots.count)
-        for id in ids {
-            guard let image = snapshotCache.snapshot(for: id) else { return false }
-            snapshots[id] = image
-        }
-        for (id, image) in closingSnapshots where snapshots[id] == nil {
-            snapshots[id] = image
-        }
-
-        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
-        let overlayFrames = slideOverlay.frames
-        var startFrames: [WindowID: CGRect] = [:]
-        startFrames.reserveCapacity(ids.count + closingFrames.count)
-        for window in request.windows {
-            if let current = overlayFrames[window.id] {
-                startFrames[window.id] = current
-            } else if let modelFrame = byID[window.id]?.frame {
-                startFrames[window.id] = modelFrame
-            } else {
-                startFrames[window.id] = window.knownFrame
-            }
-        }
-        for (id, frame) in closingFrames where snapshots[id] != nil {
-            startFrames[id] = frame
-        }
-
-        if !slideOverlay.isPresented {
-            slideOverlay.show(
-                snapshots: snapshots,
-                backdrop: backdrop,
-                screen: screen,
-                geometry: geometry
-            )
-        } else {
-            slideOverlay.cancelAnimation()
-        }
-
-        overlayGeneration &+= 1
-        let generation = overlayGeneration
-        overlayTransitionActive = true
-        overlayRequest = request
-        overlayCommitRevision = nil
-        let margin: TimeInterval = 0.35
-        ignoreObservedResizeUntil = max(
-            ignoreObservedResizeUntil,
-            Date().addingTimeInterval(animation.duration + margin)
-        )
-        slideOverlay.animate(
-            from: startFrames,
-            to: targets,
-            animation: animation
-        ) { [weak self] in
-            self?.overlayAnimationFinished(generation: generation)
-        }
-        return true
-    }
-
-    private func overlayAnimationFinished(generation: Int) {
-        guard isActive, overlayTransitionActive,
-              generation == overlayGeneration,
-              let request = overlayRequest else { return }
-        // Real windows stay untouched until the slide settles; then commit the
-        // exact target rects/focus once over AX behind the still-visible
-        // overlay, and hide it after the driver confirms the readback.
-        overlayCommitRevision = request.revision
-        driver.submitLayout(request.withAnimation(.instant, animatesWindowResize: false))
-    }
-
-    private func applyOverlayFramesToModel() {
-        let frames = slideOverlay.frames
-        guard !frames.isEmpty else { return }
-        for index in windows.indices {
-            if let frame = frames[windows[index].id] {
-                windows[index].frame = frame
-            }
-        }
-    }
-
-    private func cancelOverlayForInstantLayout() {
-        guard overlayTransitionActive || slideOverlay.isPresented else { return }
-        overlayGeneration &+= 1
-        overlayTransitionActive = false
-        overlayRequest = nil
-        overlayCommitRevision = nil
-        slideOverlay.hide()
-    }
-
-    /// Returns the requested curve unless animations are disabled or the user
-    /// asked macOS to reduce motion, in which case sliding transitions are
-    /// instant. Focus switching still cross-fades in that case (see
-    /// `presentCrossfadeOverlay`).
-    private func resolvedAnimation(_ preset: AnimationCurve) -> AnimationCurve {
-        guard animationsEnabled else { return .instant }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .instant }
-        return preset.scaled(speed: slideSpeed)
-    }
-
-    /// Resize animation also requires the "Animate window resizing" preference
-    /// and the GPU overlay capability (Screen Recording). Without the overlay
-    /// permission, resizing snaps animation-less as well.
-    private func resolvedResizeAnimation(_ preset: AnimationCurve) -> AnimationCurve {
-        guard snapshotCache.isAuthorized,
-              animationsEnabled, resizeAnimationsEnabled else { return .instant }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return .instant }
-        return preset.scaled(speed: slideSpeed)
+        return .resize
     }
 
     /// Builds the latest layout request and advances the revision, which makes
@@ -1730,8 +1386,7 @@ final class ModeController {
         if focus {
             // Ignore the focus reported by scans/polls that were already in
             // flight or catch the previous window while macOS is switching
-            // apps. Scale the guard with the actual transition duration so a
-            // user click right after a slow slide is not delayed.
+            // apps.
             ignoreObservedFocusUntil = Date().addingTimeInterval(
                 max(0.45, animation.duration + 0.3)
             )
@@ -1769,28 +1424,12 @@ final class ModeController {
             abortForPermissionLoss()
             return
         }
-        let isOverlayCommit = overlayTransitionActive
-            && overlayCommitRevision == revision
-        if isOverlayCommit {
-            overlayCommitRevision = nil
-            overlayTransitionActive = false
-            overlayRequest = nil
-            // Cross-fade to the real committed windows so active-app contrast
-            // and window shadows transition smoothly instead of popping.
-            slideOverlay.fadeOutAndHide(duration: animationCrossfadeDuration)
-        }
         guard isActive, revision == self.revision else { return }
         // Reconcile model frames with the driver's post-write readback.
         for index in windows.indices {
             if let actual = frames[windows[index].id] {
                 windows[index].frame = actual
             }
-        }
-        let snapshotIDs = visibleWindows.map(\.id)
-        if isOverlayCommit
-            || !snapshotCache.hasSnapshots(for: snapshotIDs)
-            || snapshotCache.backdrop == nil {
-            prefetchSnapshots(for: visibleWindows)
         }
         // Adopt the size the app actually accepted so the next resize step and
         // packed layout start from reality rather than from a clamped request.

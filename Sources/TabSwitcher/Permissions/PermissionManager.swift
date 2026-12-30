@@ -10,7 +10,6 @@ import Foundation
 /// status is polled once per second while the app is running.
 final class PermissionManager: ObservableObject {
     @Published private(set) var isTrusted: Bool
-    @Published private(set) var hasScreenRecording: Bool
     @Published private(set) var hasPrompted = false
 
     /// Called with (oldValue, newValue) on the main queue whenever trust flips.
@@ -21,7 +20,6 @@ final class PermissionManager: ObservableObject {
 
     init() {
         isTrusted = AXIsProcessTrusted()
-        hasScreenRecording = CGPreflightScreenCaptureAccess()
     }
 
     deinit {
@@ -60,24 +58,7 @@ final class PermissionManager: ObservableObject {
             isTrusted = nowTrusted
             onChange?(previous, nowTrusted)
         }
-        hasScreenRecording = CGPreflightScreenCaptureAccess()
         return nowTrusted
-    }
-
-    /// Optional permission used only for the GPU snapshot sliding overlay.
-    /// Without it switching is animation-less.
-    func requestScreenRecording() {
-        _ = CGRequestScreenCaptureAccess()
-        hasScreenRecording = CGPreflightScreenCaptureAccess()
-        let candidates = [
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
-        ]
-        for string in candidates {
-            if let url = URL(string: string), NSWorkspace.shared.open(url) {
-                return
-            }
-        }
     }
 
     /// Shows the system prompt (first time) and opens the Accessibility pane.

@@ -35,7 +35,6 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("QuartzCore"),
-                .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("SwiftUI")
             ]
         ),

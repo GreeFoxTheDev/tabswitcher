@@ -2,22 +2,6 @@ import XCTest
 @testable import TabSwitcherCore
 
 final class AnimationCurveTests: XCTestCase {
-    func testCriticallyDampedSpringIsMonotonicAndSettles() {
-        var previous = 0.0
-        for step in 0...20 {
-            let p = AnimationSpring.criticallyDampedProgress(
-                elapsed: Double(step) / 20.0 * 0.24,
-                duration: 0.24
-            )
-            XCTAssertGreaterThanOrEqual(p, previous)
-            XCTAssertLessThanOrEqual(p, 1.0)
-            XCTAssertGreaterThanOrEqual(p, 0.0)
-            previous = p
-        }
-        XCTAssertGreaterThan(previous, 0.99)
-        XCTAssertEqual(AnimationSpring.criticallyDampedProgress(elapsed: 1, duration: 0), 1)
-    }
-
     func testInstantIsNeverAnimatedAndReportsComplete() {
         XCTAssertFalse(AnimationCurve.instant.isAnimated)
         XCTAssertEqual(AnimationCurve.instant.progress(at: 0), 1)
@@ -78,19 +62,4 @@ final class AnimationCurveTests: XCTestCase {
         XCTAssertEqual(curve.progress(at: 1), 1, accuracy: 1e-9)
     }
 
-    func testScaledSpeedChangesDuration() {
-        let curve = AnimationCurve(duration: 0.24, easing: .easeInOutCubic)
-        XCTAssertEqual(curve.scaled(speed: 2).duration, 0.12, accuracy: 1e-9)
-        XCTAssertEqual(curve.scaled(speed: 0.5).duration, 0.48, accuracy: 1e-9)
-        XCTAssertEqual(curve.scaled(speed: 0).duration, 0.24, accuracy: 1e-9)
-        XCTAssertFalse(AnimationCurve.instant.scaled(speed: 2).isAnimated)
-    }
-
-    func testPresetDurationsAreOrderedForPerceivedSpeed() {
-        XCTAssertTrue(AnimationCurve.focus.isAnimated)
-        XCTAssertTrue(AnimationCurve.reorder.isAnimated)
-        XCTAssertTrue(AnimationCurve.update.isAnimated)
-        XCTAssertTrue(AnimationCurve.entry.isAnimated)
-        XCTAssertLessThan(AnimationCurve.focus.duration, AnimationCurve.reorder.duration)
-    }
 }

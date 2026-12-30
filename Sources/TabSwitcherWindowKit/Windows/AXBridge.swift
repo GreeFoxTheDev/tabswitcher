@@ -268,9 +268,9 @@ enum AXBridge {
     }
 
     /// Starts activating the owning app and asks AX to focus/raise the window.
-    /// Returns immediately after issuing the requests so a caller can begin a
-    /// slide animation while AppKit processes the activation. Call
-    /// `confirmFocus` afterwards to wait for and verify the result.
+    /// Returns immediately after issuing the requests so a caller can run an
+    /// animation while AppKit processes the activation. Call `confirmFocus`
+    /// afterwards to wait for and verify the result.
     @discardableResult
     static func beginFocus(_ window: AXUIElement, pid: pid_t) -> Bool {
         let app = application(pid)

@@ -65,7 +65,7 @@ public struct DriverRequest {
     public let placements: [WindowPlacement]
     public let windows: [DriverWindow]
     public let focus: DriverWindow?
-    /// Slide animation for this transition. `.instant` moves windows directly.
+    /// Animation curve for this transition. `.instant` moves windows directly.
     public let animation: AnimationCurve
     /// Refresh rate of the target display; used to pace animation frames at the
     /// display limit (its maximum refresh rate). Defaults to 60 Hz.
@@ -124,28 +124,7 @@ public struct DriverRequest {
         self.windowGap = windowGap
     }
 
-    /// Returns a copy of this request with a different animation/commit mode.
-    public func withAnimation(
-        _ animation: AnimationCurve,
-        animatesWindowResize: Bool? = nil
-    ) -> DriverRequest {
-        DriverRequest(
-            revision: revision,
-            sessionID: sessionID,
-            geometry: geometry,
-            placements: placements,
-            windows: windows,
-            focus: focus,
-            animation: animation,
-            displayRefreshRate: displayRefreshRate,
-            packedActiveIndex: packedActiveIndex,
-            windowWidths: windowWidths,
-            anchoredActiveX: anchoredActiveX,
-            anchoredWindowIndex: anchoredWindowIndex,
-            animatesWindowResize: animatesWindowResize ?? self.animatesWindowResize,
-            windowGap: windowGap
-        )
-    }
+
 }
 
 public struct SavedWindowState {
@@ -269,8 +248,8 @@ public final class WindowDriver {
     /// the start of the next resize transition and to detect mouse resizes.
     private var currentSizes: [WindowID: CGSize] = [:]
     /// Last position the driver applied to each window. This lets a new layout
-    /// interrupt an in-flight slide and start from where the window actually is
-    /// instead of jumping back to a stale scan frame.
+    /// interrupt an in-flight resize animation and start from where the window
+    /// actually is instead of jumping back to a stale scan frame.
     private var currentOrigins: [WindowID: CGPoint] = [:]
     /// One non-blocking, latest-wins position channel per window. Separate
     /// queues keep one slow app from stalling the animation frames of others.
@@ -509,7 +488,7 @@ public final class WindowDriver {
                     && !sizesApproximatelyEqual(startSize, targetSize)
                 if shouldAnimateSize {
                     // The frame loop interpolates the size and settles the
-                    // exact target after the slide.
+                    // exact target after the animation.
                     _ = windowChannel.cancelAndWait(timeout: 0.2)
                     if normalizedSizes[window.id] == nil {
                         normalizedSizes[window.id] = startSize
@@ -603,7 +582,7 @@ public final class WindowDriver {
 
         if request.animation.isAnimated && isMoving {
             // Issue the focus request first so AppKit can activate the target
-            // app while the windows slide; then verify after the slide.
+            // app during the resize animation; then verify afterwards.
             if let focusWindow {
                 AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
             }
@@ -642,10 +621,9 @@ public final class WindowDriver {
                 plan.channel.submit(plan.targetOrigin)
             }
 
-            // A newer instant request (for example rapid Opt+H/L presses with
-            // animations disabled) supersedes this layout: stop waiting,
-            // never flash focus for the stale intermediate selection, and let
-            // the next job overwrite the queued positions.
+            // A newer request (for example rapid Opt+H/L presses) supersedes
+            // this layout: stop waiting, never focus the stale intermediate
+            // selection, and let the next job overwrite the queued positions.
             var superseded = false
             let deadline = ProcessInfo.processInfo.systemUptime + 0.45
             for plan in plans {
@@ -715,12 +693,12 @@ public final class WindowDriver {
         return LayoutResult(failures: failures, sizes: observedSizes, frames: observedFrames)
     }
 
-    /// Slides every window from its start origin to its target origin.
-    ///
-    /// Progress is derived from wall-clock time, so a slow Accessibility call
-    /// can reduce the frame count but never stretches the animation. If a new
-    /// layout or restore arrives mid-flight the loop stops immediately; the
-    /// next job starts from the last origin recorded in `currentOrigins`.
+    /// Interpolates windows from their start frames to their target frames
+    /// (used by resize animations). Progress is derived from wall-clock time,
+    /// so a slow Accessibility call can reduce the frame count but never
+    /// stretches the animation. If a new layout or restore arrives mid-flight
+    /// the loop stops immediately; the next job starts from the last origin
+    /// recorded in `currentOrigins`.
     /// - Returns: `true` when the animation reached its target, `false` when it
     ///   was interrupted by a newer job.
     private func animate(

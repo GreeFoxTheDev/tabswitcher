@@ -47,13 +47,6 @@ struct OnboardingView: View {
 
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("Animate window transitions", isOn: $preferences.animationsEnabled)
-                        .toggleStyle(.switch)
-                    Text("Windows slide smoothly when focusing, reordering, or when windows are added or removed. Turning this off makes sliding transitions instant, but focus switches (⌥H / ⌥L) still cross-fade. Cancelling with Esc is always instant.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
                     Toggle("Escape cancels management mode", isOn: $preferences.escapeCancelsEnabled)
                         .toggleStyle(.switch)
                     Text("Off by default: Option+Z alone toggles management mode on and off. When on, Esc cancels management and restores the previous window positions and focus.")
@@ -63,34 +56,13 @@ struct OnboardingView: View {
 
                     Toggle("Animate window resizing", isOn: $preferences.resizeAnimationsEnabled)
                         .toggleStyle(.switch)
-                    Text("Windows and their neighbours resize and shift smoothly when using ⌥⇧= / ⌥⇧- or dragging a window edge with the mouse.")
+                    Text("The focused window and its neighbours resize and shift smoothly when using ⌥⇧= / ⌥⇧-.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Animation crossfade")
-                                .font(.callout)
-                            Spacer(minLength: 0)
-                            Text("\(Int(preferences.animationCrossfadeMilliseconds.rounded())) ms")
-                                .font(.callout.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(
-                            value: $preferences.animationCrossfadeMilliseconds,
-                            in: 100...300,
-                            step: 10
-                        )
-                        Text("How long the snapshot overlay cross-fades into the real committed windows after a slide or focus cross-fade, smoothing contrast and shadow changes.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.top, 2)
-
                     if reduceMotion {
-                        Label("Reduce Motion is enabled in macOS, so transitions and resizing will stay instant until it is turned off.", systemImage: "figure.walk.motion")
+                        Label("Reduce Motion is enabled in macOS, so resizing will stay instant until it is turned off.", systemImage: "figure.walk.motion")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -109,23 +81,6 @@ struct OnboardingView: View {
                         }
                         Slider(value: $preferences.windowGap, in: 0...120, step: 4)
                         Text("Space between neighbouring windows (always 0 px when only two windows are open). Set to 0 px for a flush edge-to-edge strip or up to 120 px for separated cards.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.top, 2)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Slide speed")
-                                .font(.callout)
-                            Spacer(minLength: 0)
-                            Text(String(format: "%.1f×", preferences.slideSpeed))
-                                .font(.callout.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $preferences.slideSpeed, in: 0.5...2.0, step: 0.1)
-                        Text("Scales the slide animation duration: 0.5× is slower, 2.0× is twice as fast.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -157,31 +112,6 @@ struct OnboardingView: View {
                     }
                     .padding(.top, 2)
 
-                    Divider()
-
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: permissions.hasScreenRecording
-                            ? "checkmark.circle.fill"
-                            : "info.circle")
-                            .foregroundStyle(permissions.hasScreenRecording ? .green : .orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(permissions.hasScreenRecording
-                                ? "Smooth snapshot sliding is enabled"
-                                : "Smooth snapshot sliding needs Screen Recording")
-                                .font(.callout)
-                                .fontWeight(.medium)
-                            Text("Sideways slides use cached thumbnails on a GPU overlay. Without Screen Recording, switching and resizing are animation-less and snap directly.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        if !permissions.hasScreenRecording {
-                            Button("Enable…") {
-                                permissions.requestScreenRecording()
-                            }
-                        }
-                    }
                 }
                 .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)

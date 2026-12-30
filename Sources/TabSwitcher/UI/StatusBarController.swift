@@ -4,7 +4,6 @@ import AppKit
 final class StatusBarController: NSObject, NSMenuDelegate {
     var onOpenSetup: (() -> Void)?
     var onToggleHUD: (() -> Void)?
-    var onToggleAnimations: (() -> Void)?
     var onToggleResizeAnimations: (() -> Void)?
     var onToggleEscape: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -14,7 +13,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusMenuItem = NSMenuItem(title: "Ready", action: nil, keyEquivalent: "")
     private let shortcutMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let hudMenuItem = NSMenuItem(title: "Show Window HUD", action: nil, keyEquivalent: "")
-    private let animationsMenuItem = NSMenuItem(title: "Animate Transitions", action: nil, keyEquivalent: "")
     private let resizeAnimationsMenuItem = NSMenuItem(title: "Animate Resizing", action: nil, keyEquivalent: "")
     private let escapeMenuItem = NSMenuItem(title: "Escape Cancels Management", action: nil, keyEquivalent: "")
 
@@ -47,10 +45,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         hudMenuItem.target = self
         hudMenuItem.state = .off
 
-        animationsMenuItem.action = #selector(toggleAnimations)
-        animationsMenuItem.target = self
-        animationsMenuItem.state = .on
-
         resizeAnimationsMenuItem.action = #selector(toggleResizeAnimations)
         resizeAnimationsMenuItem.target = self
         resizeAnimationsMenuItem.state = .on
@@ -70,7 +64,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(setupItem)
         menu.addItem(hudMenuItem)
-        menu.addItem(animationsMenuItem)
         menu.addItem(resizeAnimationsMenuItem)
         menu.addItem(escapeMenuItem)
         menu.addItem(.separator())
@@ -86,13 +79,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         statusText: String,
         modeActive: Bool,
         showHUD: Bool,
-        animationsEnabled: Bool,
         resizeAnimationsEnabled: Bool,
         escapeCancelsEnabled: Bool
     ) {
         statusMenuItem.title = statusText
         hudMenuItem.state = showHUD ? .on : .off
-        animationsMenuItem.state = animationsEnabled ? .on : .off
         resizeAnimationsMenuItem.state = resizeAnimationsEnabled ? .on : .off
         escapeMenuItem.state = escapeCancelsEnabled ? .on : .off
         var shortcutTitle = "⌥Z Toggle  ·  ⌥H/⌥L Focus  ·  ⌥⇧H/⌥⇧L Move  ·  ⌥⇧=/⌥⇧− Resize"
@@ -133,10 +124,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleHUD() {
         onToggleHUD?()
-    }
-
-    @objc private func toggleAnimations() {
-        onToggleAnimations?()
     }
 
     @objc private func toggleResizeAnimations() {
