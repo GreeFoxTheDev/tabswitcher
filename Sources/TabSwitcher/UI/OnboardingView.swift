@@ -89,7 +89,7 @@ struct OnboardingView: View {
 
                     Toggle("Show window HUD", isOn: $preferences.showHUD)
                         .toggleStyle(.switch)
-                    Text("Shows an optional click-through panel listing the windows in strip order while managing. It stays compact with icons only and expands to show window titles while the pointer is over it; click a tab to focus that window. No overlay is ever drawn over the windows themselves.")
+                    Text("Shows an optional click-through panel listing the windows in strip order while managing. It stays compact with icons only and expands to larger icons while the pointer is over it; click an icon to focus that window. No overlay is ever drawn over the windows themselves.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

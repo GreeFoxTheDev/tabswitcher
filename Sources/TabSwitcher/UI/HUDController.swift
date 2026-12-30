@@ -14,32 +14,44 @@ struct HUDItemViewData: Identifiable {
     let isActive: Bool
 }
 
-/// Visual metrics for the collapsed (icons-only) and expanded (hovered) HUD.
+/// Visual metrics for the collapsed and hovered HUD. Both states show icons
+/// only; hovering enlarges the panel and icons without revealing titles.
 struct HUDLayout: Equatable {
+    static let animationDuration: TimeInterval = 0.18
+
     let itemWidth: CGFloat
-    let showsTitles: Bool
     let iconSize: CGFloat
-    let titleFontSize: CGFloat
     let itemHeight: CGFloat
     let itemSpacing: CGFloat
-    let itemPadding: CGFloat
     let horizontalPadding: CGFloat
     let panelHeight: CGFloat
+    let panelCornerRadius: CGFloat
     let bottomOffset: CGFloat
 }
 
-/// Content of the optional bottom HUD. The active tab is shown in bold with a
-/// subtle fill and every tab is clickable to focus that window.
+/// Shared HUD content model so layout changes animate in place instead of
+/// replacing the SwiftUI root view on every hover transition.
+final class HUDContentModel: ObservableObject {
+    @Published var items: [HUDItemViewData] = []
+    @Published var layout: HUDLayout
+    var onSelect: ((WindowID) -> Void)?
+
+    init(layout: HUDLayout) {
+        self.layout = layout
+    }
+}
+
+/// Content of the optional bottom HUD. Tabs are icons only, the active tab is
+/// highlighted, and every tab is clickable to focus that window.
 struct HUDContentView: View {
-    let items: [HUDItemViewData]
-    let layout: HUDLayout
-    let onSelect: (WindowID) -> Void
+    @ObservedObject var model: HUDContentModel
     @State private var hoveredID: WindowID?
 
     var body: some View {
+        let layout = model.layout
         HStack(spacing: layout.itemSpacing) {
-            ForEach(items) { item in
-                HStack(spacing: layout.itemSpacing) {
+            ForEach(model.items) { item in
+                Group {
                     if let icon = item.icon {
                         Image(nsImage: icon)
                             .resizable()
@@ -50,24 +62,15 @@ struct HUDContentView: View {
                             .font(.system(size: layout.iconSize * 0.78, weight: .regular))
                             .frame(width: layout.iconSize, height: layout.iconSize)
                     }
-
-                    if layout.showsTitles {
-                        Text(item.title.isEmpty ? item.appName : item.title)
-                            .font(.system(size: layout.titleFontSize, weight: item.isActive ? .bold : .medium))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .foregroundStyle(item.isActive ? .primary : .secondary)
-                    }
                 }
-                .padding(.horizontal, layout.itemPadding)
-                .frame(width: layout.itemWidth, height: layout.itemHeight, alignment: layout.showsTitles ? .leading : .center)
+                .frame(width: layout.itemWidth, height: layout.itemHeight, alignment: .center)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(backgroundFill(for: item))
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    onSelect(item.windowID)
+                    model.onSelect?(item.windowID)
                 }
                 .onHover { hovering in
                     if hovering {
@@ -83,7 +86,11 @@ struct HUDContentView: View {
         }
         .padding(.horizontal, layout.horizontalPadding)
         .frame(height: layout.panelHeight)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: layout.panelCornerRadius, style: .continuous)
+        )
+        .animation(.easeInOut(duration: HUDLayout.animationDuration), value: layout)
     }
 
     private func backgroundFill(for item: HUDItemViewData) -> Color {
@@ -161,6 +168,7 @@ final class HUDController {
 
     private let panel: HUDPanel
     private let hostingView: HUDHostingView
+    private let contentModel: HUDContentModel
     private var iconCache: [String: NSImage] = [:]
     private var isExpanded = false
     private var currentItems: [HUDItem] = []
@@ -184,6 +192,14 @@ final class HUDController {
     }
 
     init() {
+        let initialLayout = Self.makeLayout(
+            count: 1,
+            visible: NSRect(x: 0, y: 0, width: 320, height: 40),
+            expanded: false
+        )
+        let model = HUDContentModel(layout: initialLayout)
+        contentModel = model
+
         panel = HUDPanel(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 40),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -207,17 +223,8 @@ final class HUDController {
         ]
         panel.isReleasedWhenClosed = false
 
-        let initialLayout = Self.makeLayout(
-            count: 1,
-            visible: NSRect(x: 0, y: 0, width: 320, height: 40),
-            expanded: false
-        )
         hostingView = HUDHostingView(
-            rootView: HUDContentView(
-                items: [],
-                layout: initialLayout,
-                onSelect: { _ in }
-            )
+            rootView: HUDContentView(model: model)
         )
         hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 40)
         hostingView.autoresizingMask = [.width, .height]
@@ -225,6 +232,9 @@ final class HUDController {
             self?.hoverChanged(hovering)
         }
         panel.contentView = hostingView
+        model.onSelect = { [weak self] windowID in
+            self?.onSelectWindow?(windowID)
+        }
     }
 
     func update(items: [HUDItem], screen: NSScreen?, dockBehavior: HUDDockBehavior = .hide) {
@@ -281,9 +291,8 @@ final class HUDController {
         applyLayout(animated: true)
     }
 
-    /// Computes bar metrics and frame for the current items and state. The
-    /// collapsed state is icons-only; the expanded state is larger than the
-    /// former fixed 38 pt bar and reveals window titles.
+    /// Computes bar metrics and frame for the current items and state. Both
+    /// states are icons-only; hovering enlarges the panel, tabs and icons.
     private static func makeLayout(
         count: Int,
         visible: NSRect,
@@ -293,25 +302,27 @@ final class HUDController {
         let available = max(120, visible.width - horizontalMargin * 2)
         let countF = CGFloat(max(1, count))
 
-        // Expanded matches the pre-overhaul HUD size (38 pt bar, 150 pt max tabs).
-        let spacing: CGFloat = expanded ? 6 : 4
-        let horizontalPadding: CGFloat = expanded ? 20 : 16
-        let maxItemWidth: CGFloat = expanded ? 150 : 30
+        let spacing: CGFloat = expanded ? 8 : 4
+        let horizontalPadding: CGFloat = expanded ? 12 : 8
+        let maxItemWidth: CGFloat = expanded ? 52 : 30
         let rawItemWidth = floor(
-            (available - horizontalPadding - spacing * (countF - 1)) / countF
+            (available - horizontalPadding * 2 - spacing * (countF - 1)) / countF
         )
         let itemWidth = max(12, min(maxItemWidth, rawItemWidth))
-        let showsTitles = expanded && itemWidth >= 78
+        let itemHeight: CGFloat = expanded ? 44 : 24
+        let availableIcon = min(
+            itemWidth - 6,
+            itemHeight - (expanded ? 12 : 4)
+        )
+        let iconSize = max(8, min(expanded ? 28 : 18, availableIcon))
         return HUDLayout(
             itemWidth: itemWidth,
-            showsTitles: showsTitles,
-            iconSize: expanded ? 18 : 18,
-            titleFontSize: 11,
-            itemHeight: expanded ? 28 : 24,
+            iconSize: iconSize,
+            itemHeight: itemHeight,
             itemSpacing: spacing,
-            itemPadding: expanded ? 6 : 0,
-            horizontalPadding: horizontalPadding / 2,
-            panelHeight: expanded ? 38 : 32,
+            horizontalPadding: horizontalPadding,
+            panelHeight: expanded ? 56 : 32,
+            panelCornerRadius: expanded ? 16 : 12,
             // Keep the bottom edge fixed so a pointer inside the collapsed bar
             // stays inside the expanded bar while the transition runs.
             bottomOffset: 12
@@ -367,13 +378,8 @@ final class HUDController {
         )
         if signature != lastContentSignature {
             lastContentSignature = signature
-            hostingView.rootView = HUDContentView(
-                items: viewData,
-                layout: layout,
-                onSelect: { [weak self] windowID in
-                    self?.onSelectWindow?(windowID)
-                }
-            )
+            contentModel.items = viewData
+            contentModel.layout = layout
         }
 
         // Skip identical frame updates (the 300 ms scan calls update often)
@@ -382,7 +388,7 @@ final class HUDController {
         lastTargetFrame = frame
         if animated && panel.isVisible {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.16
+                context.duration = HUDLayout.animationDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().setFrame(frame, display: true)
             }

@@ -266,13 +266,13 @@ apps that expose only custom window types will not be managed.
 - Optional **Show Window HUD** (options window/menu-bar menu, stored in
   `UserDefaults` key `showHUD`, default off): a borderless, non-activating panel
   near the bottom of the primary screen listing the windows in carousel order.
-  It is **collapsed to compact icons only** normally (32 pt tall). When the
-  pointer moves over it, it **expands** to the original bar size (38 pt tall,
-  150 pt max tabs with 18 pt icons and window titles) and collapses back to
-  icons when the pointer leaves. The
-  active tab is shown in **bold** with a subtle fill, and **clicking any tab
-  focuses that window** without activating TabSwitcher itself. It is hidden
-  outside management mode and never draws over the managed windows.
+  It is **collapsed to compact icons only** normally (32 pt tall, 18 pt icons).
+  When the pointer moves over it, it **expands** into a larger icons-only bar
+  (56 pt tall, 28 pt icons, wider tabs with more spacing) and fluidly collapses
+  back when the pointer leaves without ever showing window titles. The active
+  tab is highlighted with a subtle fill, and **clicking any tab focuses that
+  window** without activating TabSwitcher itself. It is hidden outside
+  management mode and never draws over the managed windows.
 - **Dock behavior (`hudDockBehavior`, default `hide`):** while the Dock is visible
   or active (including an auto-hidden Dock sliding into view), the HUD either
   hides (default) or moves up above the Dock. The Dock's actual accessibility bar
@@ -500,9 +500,9 @@ Not yet verified by an automated or interactive end-to-end run:
 - Full interactive transitions through the bundled app's `ModeController`
   (enter via hotkey, periodic 300 ms scans adding/closing/minimizing windows,
   external focus adoption, new-window insertion and selection live).
-- Visual behavior of the optional HUD (including clicking a HUD tab, the bold
-  active tab, icon-only collapse and hover expansion, and the Dock hide/move
-  options),
+- Visual behavior of the optional HUD (including clicking a HUD tab, the
+  active-tab highlight, icon-only hover expansion and fluid collapse, and the
+  Dock hide/move options),
   options window after grant/revoke/reopen, and the
   "Close"/"Open System Settings"/"Recheck" buttons, beyond the initial setup
   window shown at launch.
