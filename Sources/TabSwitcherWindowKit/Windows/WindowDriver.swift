@@ -614,6 +614,18 @@ public final class WindowDriver {
                 }
             }
         } else {
+            // Bring the target app/window forward before moving windows. When
+            // two equally sized windows swap slots, the outgoing window is
+            // still frontmost until focus changes; if the incoming window
+            // reaches the center slot first it is completely covered by the
+            // outgoing one for a frame. Confirming focus first keeps the
+            // incoming window on top throughout the swap.
+            if let focusWindow, !hasPendingJob(),
+               !AXBridge.isWindowFocused(focusWindow.axElement, pid: focusWindow.pid) {
+                AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
+                _ = AXBridge.waitForFrontmost(pid: focusWindow.pid, timeout: 0.05)
+            }
+
             // Submit every exact target, then wait for all channels together
             // (each channel runs on its own queue). This also supersedes any
             // queued points from an interrupted animation.
@@ -650,7 +662,7 @@ public final class WindowDriver {
             }
 
             if !superseded, let focusWindow {
-                if !AXBridge.focusWindow(focusWindow.axElement, pid: focusWindow.pid) {
+                if !AXBridge.confirmFocus(focusWindow.axElement, pid: focusWindow.pid) {
                     failures.append(
                         DriverFailure(windowID: focusWindow.id, message: "Could not activate window")
                     )

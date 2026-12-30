@@ -284,6 +284,23 @@ enum AXBridge {
         return activationResult
     }
 
+    /// Waits briefly for the application to become frontmost. Used after
+    /// issuing a focus request and before moving windows, so the incoming
+    /// window is already in front while the frames swap instead of being
+    /// covered by the outgoing frontmost window for a frame.
+    static func waitForFrontmost(pid: pid_t, timeout: TimeInterval = 0.05) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while true {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                return true
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                return false
+            }
+            usleep(2_000)
+        }
+    }
+
     /// Waits for the application to become frontmost and the window to report
     /// focus. Retries the AX focus attributes once if activation was slow.
     static func confirmFocus(_ window: AXUIElement, pid: pid_t) -> Bool {
