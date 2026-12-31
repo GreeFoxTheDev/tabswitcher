@@ -401,6 +401,12 @@ public final class WindowDriver {
     }
 
     private func executeLayout(_ request: DriverRequest) -> LayoutResult {
+        // A newer request already arrived while this job was queued. Let the
+        // latest-wins drain loop skip straight to it instead of flashing this
+        // stale intermediate layout.
+        if hasPendingJob() {
+            return LayoutResult(failures: [], sizes: [:], frames: [:])
+        }
         let packed = request.packedActiveIndex != nil
         if packed {
             if let widths = request.windowWidths, widths.count != request.windows.count {
@@ -614,22 +620,36 @@ public final class WindowDriver {
                 }
             }
         } else {
+            // If a newer layout arrived while this one was preparing, do not
+            // briefly focus or move windows to an intermediate layout. The
+            // newest request is the only one that should become visible.
+            if hasPendingJob() {
+                return LayoutResult(failures: [], sizes: [:], frames: [:])
+            }
+
             // Bring the target app/window forward before moving windows. When
             // two equally sized windows swap slots, the outgoing window is
             // still frontmost until focus changes; if the incoming window
             // reaches the center slot first it is completely covered by the
             // outgoing one for a frame. Confirming focus first keeps the
             // incoming window on top throughout the swap.
-            if let focusWindow, !hasPendingJob(),
+            if let focusWindow,
                !AXBridge.isWindowFocused(focusWindow.axElement, pid: focusWindow.pid) {
                 AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
                 _ = AXBridge.waitForFrontmost(pid: focusWindow.pid, timeout: 0.05)
+            }
+
+            // A newer request may have arrived during activation; let it take
+            // over instead of applying this stale intermediate layout.
+            if hasPendingJob() {
+                return LayoutResult(failures: [], sizes: [:], frames: [:])
             }
 
             // Submit every exact target, then wait for all channels together
             // (each channel runs on its own queue). This also supersedes any
             // queued points from an interrupted animation.
             for plan in plans {
+                if hasPendingJob() { break }
                 plan.channel.submit(plan.targetOrigin)
             }
 

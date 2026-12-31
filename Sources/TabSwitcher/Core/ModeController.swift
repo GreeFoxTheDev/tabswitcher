@@ -157,6 +157,11 @@ final class ModeController {
     /// it passes.
     private var ignoreObservedResizeUntil = Date.distantPast
     private var ignoreObservedFocusUntil = Date.distantPast
+    /// Newest submitted layout revision, and the newest one that focuses a
+    /// window. Polling and scanning pause while a layout is in flight so our
+    /// own intermediate AX frames are never adopted as user input.
+    private var pendingLayoutRevision: UInt64?
+    private var pendingFocusLayoutRevision: UInt64?
     /// Number of consecutive scans in which a window was not observed. A
     /// window is removed only after two misses so one transient AX timeout
     /// cannot reshuffle the strip.
@@ -624,6 +629,8 @@ final class ModeController {
     }
 
     private func clearSessionState() {
+        pendingLayoutRevision = nil
+        pendingFocusLayoutRevision = nil
         activeScanToken = nil
         scanInFlight = false
         windows = []
@@ -682,6 +689,7 @@ final class ModeController {
 
     private func pollWindowInteraction() {
         guard isActive, !isEntering, !isSpacePaused,
+              pendingFocusLayoutRevision == nil,
               !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
@@ -740,6 +748,7 @@ final class ModeController {
     ) {
         resizeCheckInFlight = false
         guard isActive, !isSpacePaused,
+              pendingFocusLayoutRevision == nil,
               self.sessionID == session,
               Date() >= ignoreObservedResizeUntil,
               let geometry else { return }
@@ -846,6 +855,7 @@ final class ModeController {
 
     private func scheduleScan() {
         guard isActive, !scanInFlight, !isEntering,
+              pendingLayoutRevision == nil,
               let geometry else { return }
         scanInFlight = true
         let token = UUID()
@@ -1281,6 +1291,10 @@ final class ModeController {
         ) else {
             return
         }
+        pendingLayoutRevision = request.revision
+        if focus {
+            pendingFocusLayoutRevision = request.revision
+        }
         driver.submitLayout(request)
         if notify {
             onStateChanged?()
@@ -1290,7 +1304,8 @@ final class ModeController {
     // MARK: External focus (Cmd+Tab, app/window activation)
 
     private func handleExternalActivation() {
-        guard isActive, !isEntering, !isSpacePaused else { return }
+        guard isActive, !isEntering, !isSpacePaused,
+              pendingFocusLayoutRevision == nil else { return }
         // Ignore activation notifications caused by our own focus calls. A
         // late notification for an intermediate target (after another Opt+H/L
         // press) would otherwise select that old window and bounce the strip.
@@ -1423,6 +1438,12 @@ final class ModeController {
         if !AXIsProcessTrusted() && isActive {
             abortForPermissionLoss()
             return
+        }
+        if pendingLayoutRevision == revision {
+            pendingLayoutRevision = nil
+        }
+        if pendingFocusLayoutRevision == revision {
+            pendingFocusLayoutRevision = nil
         }
         guard isActive, revision == self.revision else { return }
         // Reconcile model frames with the driver's post-write readback.
