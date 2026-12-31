@@ -612,13 +612,9 @@ public final class WindowDriver {
         var observedSizeArray = plannedSizes
 
         if request.animation.isAnimated && isMoving {
-            // Confirm the target window is focused/raised before moving any
-            // windows so the incoming window cannot pass behind the outgoing
-            // one for a few frames during a swap.
-            if let focusWindow {
-                _ = AXBridge.prepareFocus(focusWindow.axElement, pid: focusWindow.pid, timeout: 0.12)
-            }
-
+            // Focus is deferred until the first animation frame has landed
+            // (inside `animate`) so the target window is raised at its new
+            // position instead of flashing at its old one.
             let packedContext: PackedAnimationContext? = animatingSizeIndices.isEmpty
                 ? nil
                 : request.packedActiveIndex.map {
@@ -636,7 +632,8 @@ public final class WindowDriver {
                 refreshRate: request.displayRefreshRate,
                 packedContext: packedContext,
                 observedSizes: &observedSizeArray,
-                failures: &failures
+                failures: &failures,
+                focusWindow: focusWindow
             )
             if completed, let focusWindow {
                 if !AXBridge.confirmFocus(focusWindow.axElement, pid: focusWindow.pid) {
@@ -647,24 +644,8 @@ public final class WindowDriver {
             }
         } else {
             // If a newer layout arrived while this one was preparing, do not
-            // briefly focus or move windows to an intermediate layout. The
-            // newest request is the only one that should become visible.
-            if hasPendingJob() {
-                return LayoutResult(failures: [], sizes: [:], frames: [:])
-            }
-
-            // Bring the target app/window forward before moving windows. When
-            // two equally sized windows swap slots, the outgoing window is
-            // still frontmost until focus changes; if the incoming window
-            // reaches the center slot first it is completely covered by the
-            // outgoing one for a frame. Confirming focus first keeps the
-            // incoming window on top throughout the swap.
-            if let focusWindow {
-                _ = AXBridge.prepareFocus(focusWindow.axElement, pid: focusWindow.pid, timeout: 0.12)
-            }
-
-            // A newer request may have arrived during activation; let it take
-            // over instead of applying this stale intermediate layout.
+            // move windows to an intermediate layout. The newest request is
+            // the only one that should become visible.
             if hasPendingJob() {
                 return LayoutResult(failures: [], sizes: [:], frames: [:])
             }
@@ -770,7 +751,8 @@ public final class WindowDriver {
         refreshRate: Double,
         packedContext: PackedAnimationContext?,
         observedSizes: inout [CGSize],
-        failures: inout [DriverFailure]
+        failures: inout [DriverFailure],
+        focusWindow: DriverWindow? = nil
     ) -> Bool {
         // Pace frames at the display's maximum refresh rate (60, 120, 144 Hz,
         // etc.) instead of applying an artificial cap, so each displayed frame
@@ -784,6 +766,10 @@ public final class WindowDriver {
         var lastSizes: [WindowID: CGSize] = [:]
         var channelsToSync: [WindowPositionChannel] = []
         channelsToSync.reserveCapacity(plans.count)
+        /// Focus is deferred until the first animation frame has landed so the
+        /// target window is raised at its new position instead of flashing at
+        /// its old one for a frame.
+        var focusPrepared = false
         let movingPlans = plans.filter {
             $0.writes
                 && (!pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin) || $0.animatesSize)
@@ -802,6 +788,13 @@ public final class WindowDriver {
             if !channelsToSync.isEmpty {
                 guard waitForChannels(channelsToSync, timeout: 0.12) else { break }
                 channelsToSync.removeAll(keepingCapacity: true)
+                // Raise the target window after the first frame has landed.
+                // Positions are applied before focus so the window is never
+                // visible at its old position while being raised.
+                if !focusPrepared, let focusWindow {
+                    _ = AXBridge.prepareFocus(focusWindow.axElement, pid: focusWindow.pid, timeout: 0.12)
+                    focusPrepared = true
+                }
             }
             if hasPendingJob() { return false }
             if ProcessInfo.processInfo.systemUptime - start >= duration { break }
