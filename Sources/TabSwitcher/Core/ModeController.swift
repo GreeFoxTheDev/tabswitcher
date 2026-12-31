@@ -282,7 +282,7 @@ final class ModeController {
         guard target != order.activeID else { return }
         order.select(target)
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, usesResizeAnimation: true)
     }
 
     func moveLeft() {
@@ -303,7 +303,7 @@ final class ModeController {
         let neighbor = visible[targetIndex]
         guard order.swap(active, neighbor) else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, usesResizeAnimation: true)
     }
 
     /// Focuses a specific managed window, used by clicking a HUD tab.
@@ -313,7 +313,7 @@ final class ModeController {
               order.activeID != id else { return }
         order.select(id)
         syncWindowsWithOrder()
-        submitLayout(focus: true)
+        submitLayout(focus: true, usesResizeAnimation: true)
     }
 
     /// Option+Shift+=: widen the active window. Neighbours keep their sizes and
@@ -1439,7 +1439,7 @@ final class ModeController {
         syncWindowsWithOrder()
         // The OS already focused this window; layout to center it but do not
         // steal/refocus at settle (focus: false).
-        submitLayout(focus: false, guardResize: true)
+        submitLayout(focus: false, usesResizeAnimation: true, guardResize: true)
     }
 
     /// Resize animation requires the "Animate window resizing" preference and
