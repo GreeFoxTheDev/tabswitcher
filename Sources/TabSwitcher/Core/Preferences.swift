@@ -25,6 +25,8 @@ enum HUDDockBehavior: String, CaseIterable, Identifiable {
 final class Preferences: ObservableObject {
     static let resizeAnimationsKey = "resizeAnimationsEnabled"
     static let showHUDKey = "showHUD"
+    static let hudOpacityKey = "hudOpacity"
+    static let hudGlassRimKey = "hudGlassRimEnabled"
     static let hudDockBehaviorKey = "hudDockBehavior"
     static let escapeCancelsKey = "escapeCancelsEnabled"
     static let customShortcutsKey = "customShortcuts"
@@ -46,6 +48,32 @@ final class Preferences: ObservableObject {
         didSet {
             guard oldValue != showHUD else { return }
             defaults.set(showHUD, forKey: Self.showHUDKey)
+            onChange?()
+        }
+    }
+
+    /// Opacity of the window HUD, clamped to 0.2...1.0. Default 0.7 (70%).
+    @Published var hudOpacity: Double {
+        didSet {
+            let clamped = min(max(hudOpacity, Self.minHUDOpacity), 1.0)
+            if clamped != hudOpacity {
+                hudOpacity = clamped
+                return
+            }
+            guard oldValue != hudOpacity else { return }
+            defaults.set(hudOpacity, forKey: Self.hudOpacityKey)
+            onChange?()
+        }
+    }
+
+    static let minHUDOpacity = 0.2
+    static let defaultHUDOpacity = 0.7
+
+    /// Whether the HUD pill draws the optional glass rim highlight. Off by default.
+    @Published var hudGlassRimEnabled: Bool {
+        didSet {
+            guard oldValue != hudGlassRimEnabled else { return }
+            defaults.set(hudGlassRimEnabled, forKey: Self.hudGlassRimKey)
             onChange?()
         }
     }
@@ -114,6 +142,15 @@ final class Preferences: ObservableObject {
             resizeAnimationsEnabled = true
         }
         showHUD = defaults.bool(forKey: Self.showHUDKey)
+        if defaults.object(forKey: Self.hudOpacityKey) != nil {
+            hudOpacity = min(
+                max(defaults.double(forKey: Self.hudOpacityKey), Self.minHUDOpacity),
+                1.0
+            )
+        } else {
+            hudOpacity = Self.defaultHUDOpacity
+        }
+        hudGlassRimEnabled = defaults.bool(forKey: Self.hudGlassRimKey)
         if let raw = defaults.string(forKey: Self.hudDockBehaviorKey),
            let behavior = HUDDockBehavior(rawValue: raw) {
             hudDockBehavior = behavior

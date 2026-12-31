@@ -76,17 +76,24 @@ public struct ScanResult {
     /// on other Spaces and minimized windows. Used to tell a Space switch apart
     /// from a window actually closing.
     public let existingWindowIDs: Set<WindowID>
+    /// Processes whose Accessibility window list could not be read reliably
+    /// this scan (timeout, app busy, partially failed element reads). Windows
+    /// of these processes must be treated as "unknown", not as moved to another
+    /// Space or closed: a single slow AX response must never reflow the strip.
+    public let unknownPIDs: Set<pid_t>
 
     public init(
         windows: [WindowInfo],
         focus: FocusSnapshot,
         isFullScreenSpace: Bool = false,
-        existingWindowIDs: Set<WindowID> = []
+        existingWindowIDs: Set<WindowID> = [],
+        unknownPIDs: Set<pid_t> = []
     ) {
         self.windows = windows
         self.focus = focus
         self.isFullScreenSpace = isFullScreenSpace
         self.existingWindowIDs = existingWindowIDs
+        self.unknownPIDs = unknownPIDs
     }
 }
 
@@ -128,6 +135,7 @@ public final class WindowScanner {
         let (cgByPID, existingWindowIDs) = currentCGWindows(on: primaryFullFrame)
         var nextBindings: [WindowID: AXUIElement] = [:]
         var collected: [(info: WindowInfo, element: AXUIElement)] = []
+        var unknownPIDs = Set<pid_t>()
         // Fallback full-screen detection from CG frames in case an app's
         // full-screen window is not exposed as a standard AX window.
         var foundFullScreenWindow = cgByPID.values.contains { cgWindows in
@@ -148,9 +156,22 @@ public final class WindowScanner {
             guard let rawWindows = AXBridge.children(
                 appElement,
                 kAXWindowsAttribute as CFString
-            ) else { continue }
+            ) else {
+                // AX timed out or the app is busy. Do not treat its windows as
+                // gone/on another Space for this scan.
+                unknownPIDs.insert(pid)
+                continue
+            }
 
-            let candidates = rawWindows.compactMap { candidate(from: $0) }
+            var elementReadFailed = false
+            let candidates = rawWindows.compactMap {
+                candidate(from: $0, readFailed: &elementReadFailed)
+            }
+            if elementReadFailed {
+                // Some elements could not be read (AX timeout). The app's
+                // windows are only partially known this scan.
+                unknownPIDs.insert(pid)
+            }
             guard !candidates.isEmpty else { continue }
 
             // Keep previous bindings whose CG window still exists and whose AX
@@ -223,7 +244,8 @@ public final class WindowScanner {
             windows: windows,
             focus: focus,
             isFullScreenSpace: foundFullScreenWindow,
-            existingWindowIDs: existingWindowIDs
+            existingWindowIDs: existingWindowIDs,
+            unknownPIDs: unknownPIDs
         )
     }
 
@@ -293,7 +315,7 @@ public final class WindowScanner {
 
     // MARK: Accessibility
 
-    private func candidate(from element: AXUIElement) -> AXCandidate? {
+    private func candidate(from element: AXUIElement, readFailed: inout Bool) -> AXCandidate? {
         guard AXBridge.string(element, kAXRoleAttribute as CFString) == (kAXWindowRole as String) else {
             return nil
         }
@@ -313,8 +335,13 @@ public final class WindowScanner {
         // panels/popups/utility windows stay as overlays instead of joining
         // the strip as new windows.
         guard AXBridge.isSettable(element, kAXPositionAttribute as CFString),
-              AXBridge.isSettable(element, kAXSizeAttribute as CFString),
-              let frame = AXBridge.frame(element) else {
+              AXBridge.isSettable(element, kAXSizeAttribute as CFString) else {
+            return nil
+        }
+        guard let frame = AXBridge.frame(element) else {
+            // The window looked eligible but its frame could not be read
+            // (typically an AX timeout on a busy app): inconclusive, not gone.
+            readFailed = true
             return nil
         }
 

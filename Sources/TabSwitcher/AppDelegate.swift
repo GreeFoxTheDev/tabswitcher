@@ -367,7 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.update(
                 items: modeController.hudItems,
                 screen: modeController.sessionScreen,
-                dockBehavior: preferences.hudDockBehavior
+                dockBehavior: preferences.hudDockBehavior,
+                opacity: preferences.hudOpacity,
+                showsGlassRim: preferences.hudGlassRimEnabled
             )
         } else {
             hud.hide()

@@ -146,6 +146,9 @@ final class ModeController {
         let dormantIDs: Set<WindowID>
         /// Managed windows confirmed gone from CG's all-window list.
         let confirmedClosedIDs: Set<WindowID>
+        /// Managed windows whose scan result was inconclusive (AX timeout or
+        /// partially failed read). Their state must be carried over unchanged.
+        let unknownIDs: Set<WindowID>
     }
 
     private var snapshot: Snapshot?
@@ -185,6 +188,10 @@ final class ModeController {
     /// window is removed only after two misses so one transient AX timeout
     /// cannot reshuffle the strip.
     private var missingScanCounts: [WindowID: Int] = [:]
+    /// Consecutive scans in which a window looked dormant (on another Space).
+    /// Dormant transitions need the same two-scan hysteresis as removal so a
+    /// single noisy scan cannot drop a window from the strip and snap back.
+    private var pendingDormantCounts: [WindowID: Int] = [:]
 
     private var workspaceObserver: NSObjectProtocol?
     private var terminationObserver: NSObjectProtocol?
@@ -446,6 +453,7 @@ final class ModeController {
         sessionID = UUID()
         isSpacePaused = false
         missingScanCounts.removeAll()
+        pendingDormantCounts.removeAll()
         snapshot = Snapshot(
             savedWindows: result.windows.map {
                 SavedWindowState(
@@ -657,6 +665,7 @@ final class ModeController {
         isSpacePaused = false
         ignoreObservedFocusUntil = .distantPast
         missingScanCounts.removeAll()
+        pendingDormantCounts.removeAll()
         dormantIDs.removeAll()
         windowWidths.removeAll()
         effectiveMinWidths.removeAll()
@@ -872,6 +881,7 @@ final class ModeController {
             guardResize: false,
             anchoredActiveX: adoption.frame.minX,
             anchoredWindowIndex: adoption.index,
+            handsOffWindowID: adoption.id,
             notify: false
         )
     }
@@ -893,7 +903,7 @@ final class ModeController {
         activeScanToken = token
         let scanRevision = revision
         let fullFrame = geometry.fullFrame
-        let managedSnapshot = windows.map { (id: $0.id, element: $0.axElement) }
+        let managedSnapshot = windows.map { (id: $0.id, pid: $0.pid, element: $0.axElement) }
 
         scannerQueue.async { [weak self] in
             guard let self else { return }
@@ -901,22 +911,35 @@ final class ModeController {
             let visibleIDs = Set(result.windows.map(\.id))
             var dormant = Set<WindowID>()
             var confirmedClosed = Set<WindowID>()
+            var unknown = Set<WindowID>()
             for item in managedSnapshot where !visibleIDs.contains(item.id) {
+                // AX could not enumerate/read this app this scan. Do not draw
+                // any conclusion from a partial snapshot.
+                if result.unknownPIDs.contains(item.pid) {
+                    unknown.insert(item.id)
+                    continue
+                }
                 // Missing from CG's all-window list: definitely closed.
                 guard result.existingWindowIDs.contains(item.id) else {
                     confirmedClosed.insert(item.id)
                     continue
                 }
-                // Still exists elsewhere and is not minimized: it is on
-                // another Space / full-screen Space, not gone.
-                if !WindowGeometryProbe.isMinimized(item.element) {
+                // Still exists elsewhere: either minimized, on another Space /
+                // full-screen Space, or unreadable (AX timeout).
+                switch WindowGeometryProbe.minimizedState(item.element) {
+                case .some(false):
                     dormant.insert(item.id)
+                case .some(true):
+                    break
+                case .none:
+                    unknown.insert(item.id)
                 }
             }
             let outcome = ScanOutcome(
                 result: result,
                 dormantIDs: dormant,
-                confirmedClosedIDs: confirmedClosed
+                confirmedClosedIDs: confirmedClosed,
+                unknownIDs: unknown
             )
             DispatchQueue.main.async {
                 guard self.activeScanToken == token else { return }
@@ -972,11 +995,39 @@ final class ModeController {
         if wasPaused {
             isSpacePaused = false
             missingScanCounts.removeAll()
+            pendingDormantCounts.removeAll()
         }
 
         var structureChanged = false
         var shouldFocus = false
-        let newDormant = Set(order.ids.filter { outcome.dormantIDs.contains($0) })
+        // Confirm dormant transitions over two consecutive scans. A single
+        // noisy scan (busy app, transient CG omission) must not drop a window
+        // from the visible strip and snap it back a moment later.
+        var newDormant = dormantIDs
+        for id in order.ids {
+            if outcome.unknownIDs.contains(id) {
+                // Inconclusive scan: keep the window's previous dormant state
+                // and pending count untouched.
+                continue
+            }
+            if outcome.dormantIDs.contains(id) {
+                if dormantIDs.contains(id) {
+                    pendingDormantCounts[id] = nil
+                } else {
+                    let count = (pendingDormantCounts[id] ?? 0) + 1
+                    if count >= 2 {
+                        newDormant.insert(id)
+                        pendingDormantCounts[id] = nil
+                    } else {
+                        pendingDormantCounts[id] = count
+                    }
+                }
+            } else {
+                pendingDormantCounts[id] = nil
+                newDormant.remove(id)
+            }
+        }
+        newDormant = newDormant.filter { order.ids.contains($0) }
         if newDormant != dormantIDs {
             dormantIDs = newDormant
             structureChanged = true
@@ -1006,6 +1057,7 @@ final class ModeController {
         var resizeAdopted = false
         var anchoredResizeX: CGFloat?
         var anchoredResizeIndex: Int?
+        var anchoredResizeID: WindowID?
         if Date() >= ignoreObservedResizeUntil, let usable = geometry?.usableFrame {
             for info in result.windows where info.id != order.activeID {
                 guard let known = windowWidths[info.id], known > 0 else { continue }
@@ -1016,6 +1068,7 @@ final class ModeController {
                     if anchoredResizeX == nil {
                         anchoredResizeX = info.frame.minX
                         anchoredResizeIndex = visibleIDsInOrder.firstIndex(of: info.id)
+                        anchoredResizeID = info.id
                     }
                 }
             }
@@ -1027,7 +1080,9 @@ final class ModeController {
         // on another Space and are preserved rather than removed.
         var removedIDs: [WindowID] = []
         for id in order.ids {
-            if dormantIDs.contains(id) {
+            if dormantIDs.contains(id)
+                || outcome.dormantIDs.contains(id)
+                || outcome.unknownIDs.contains(id) {
                 missingScanCounts[id] = nil
             } else if scanByID[id] != nil {
                 missingScanCounts[id] = nil
@@ -1163,6 +1218,7 @@ final class ModeController {
                     guardResize: false,
                     anchoredActiveX: anchoredResizeX,
                     anchoredWindowIndex: anchoredResizeIndex,
+                    handsOffWindowID: anchoredResizeID,
                     notify: false
                 )
             }
@@ -1178,6 +1234,7 @@ final class ModeController {
         guard !isSpacePaused else { return }
         isSpacePaused = true
         missingScanCounts.removeAll()
+        pendingDormantCounts.removeAll()
         resizeCheckInFlight = false
         onStateChanged?()
     }
@@ -1228,6 +1285,7 @@ final class ModeController {
         for id in targets {
             order.remove(id)
             missingScanCounts.removeValue(forKey: id)
+            pendingDormantCounts.removeValue(forKey: id)
             dormantIDs.remove(id)
             windowWidths.removeValue(forKey: id)
             effectiveMinWidths.removeValue(forKey: id)
@@ -1307,6 +1365,7 @@ final class ModeController {
         guardResize: Bool = true,
         anchoredActiveX: CGFloat? = nil,
         anchoredWindowIndex: Int? = nil,
+        handsOffWindowID: WindowID? = nil,
         notify: Bool = true
     ) {
         let resolved = usesResizeAnimation
@@ -1324,7 +1383,8 @@ final class ModeController {
             animation: resolved,
             anchoredActiveX: anchoredActiveX,
             anchoredWindowIndex: anchoredWindowIndex,
-            animatesWindowResize: usesResizeAnimation
+            animatesWindowResize: usesResizeAnimation,
+            handsOffWindowID: handsOffWindowID
         ) else {
             return
         }
@@ -1399,7 +1459,8 @@ final class ModeController {
         animation: AnimationCurve,
         anchoredActiveX: CGFloat?,
         anchoredWindowIndex: Int?,
-        animatesWindowResize: Bool
+        animatesWindowResize: Bool,
+        handsOffWindowID: WindowID?
     ) -> DriverRequest? {
         let activeWindows = visibleWindows
         guard let geometry,
@@ -1460,7 +1521,8 @@ final class ModeController {
             anchoredWindowIndex: anchoredWindowIndex,
             animatesWindowResize: animatesWindowResize,
             // With only two windows, always keep them flush.
-            windowGap: activeWindows.count <= 2 ? 0 : windowGap
+            windowGap: activeWindows.count <= 2 ? 0 : windowGap,
+            handsOffWindowID: handsOffWindowID
         )
     }
 

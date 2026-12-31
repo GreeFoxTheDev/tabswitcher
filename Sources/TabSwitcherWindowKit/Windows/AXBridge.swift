@@ -11,6 +11,12 @@ public enum WindowGeometryProbe {
         AXBridge.bool(element, kAXMinimizedAttribute as CFString) == true
     }
 
+    /// Like `isMinimized`, but distinguishes "not minimized" from "could not
+    /// read the attribute" (AX timeout), which must not be treated as absent.
+    public static func minimizedState(_ element: AXUIElement) -> Bool? {
+        AXBridge.bool(element, kAXMinimizedAttribute as CFString)
+    }
+
     /// Currently focused window of the frontmost (or system-focused) app.
     /// Used by the fast external-activation hook for Cmd+Tab / app switches.
     public static func isWindow(_ element: AXUIElement) -> Bool {
@@ -304,6 +310,21 @@ enum AXBridge {
             }
             usleep(2_000)
         }
+    }
+
+    /// Makes sure `window` is actually focused (its app frontmost and the
+    /// window reporting focus/main) before the driver moves any windows, so a
+    /// swap or focus change cannot draw the incoming window behind the
+    /// outgoing one for a few frames. Bounded: returns false on timeout.
+    static func prepareFocus(_ window: AXUIElement, pid: pid_t, timeout: TimeInterval) -> Bool {
+        if isWindowFocused(window, pid: pid) { return true }
+        _ = beginFocus(window, pid: pid)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        repeat {
+            if isWindowFocused(window, pid: pid) { return true }
+            usleep(4_000)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return false
     }
 
     /// Waits for the application to become frontmost and the window to report

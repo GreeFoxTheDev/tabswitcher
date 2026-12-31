@@ -94,6 +94,34 @@ struct OnboardingView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("HUD opacity")
+                                .font(.callout)
+                            Spacer(minLength: 0)
+                            Text("\(Int((preferences.hudOpacity * 100).rounded()))%")
+                                .font(.callout.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(
+                            value: $preferences.hudOpacity,
+                            in: Preferences.minHUDOpacity...1.0,
+                            step: 0.05
+                        )
+                        Text("Opacity of the bottom bar switcher panel. Default is 70%.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.top, 2)
+
+                    Toggle("Show glass rim on HUD", isOn: $preferences.hudGlassRimEnabled)
+                        .toggleStyle(.switch)
+                    Text("Adds a subtle highlight border around the HUD pill. Off by default.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     VStack(alignment: .leading, spacing: 5) {
                         Text("When the Dock is active:")
                             .font(.callout)

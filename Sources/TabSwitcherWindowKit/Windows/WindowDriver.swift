@@ -91,6 +91,10 @@ public struct DriverRequest {
     public let animatesWindowResize: Bool
     /// Gap in points between adjacent windows in a packed layout (0 = flush).
     public let windowGap: CGFloat
+    /// Window whose frame the pointer currently owns (mouse drag or edge
+    /// resize). The driver lays neighbours out around its observed frame but
+    /// never writes its position or size, so a stale probe cannot yank it back.
+    public let handsOffWindowID: WindowID?
 
     public init(
         revision: UInt64,
@@ -106,7 +110,8 @@ public struct DriverRequest {
         anchoredActiveX: CGFloat? = nil,
         anchoredWindowIndex: Int? = nil,
         animatesWindowResize: Bool = false,
-        windowGap: CGFloat = 0
+        windowGap: CGFloat = 0,
+        handsOffWindowID: WindowID? = nil
     ) {
         self.revision = revision
         self.sessionID = sessionID
@@ -122,6 +127,7 @@ public struct DriverRequest {
         self.anchoredWindowIndex = anchoredWindowIndex
         self.animatesWindowResize = animatesWindowResize
         self.windowGap = windowGap
+        self.handsOffWindowID = handsOffWindowID
     }
 
 
@@ -359,6 +365,8 @@ public final class WindowDriver {
         let startSize: CGSize
         let targetSize: CGSize
         let animatesSize: Bool
+        /// False for the pointer-owned window during a mouse drag/resize.
+        let writes: Bool
     }
 
     private struct PackedAnimationContext {
@@ -459,6 +467,20 @@ public final class WindowDriver {
                 desiredWidth = defaultWidth
             }
             let targetSize = CGSize(width: desiredWidth, height: usableHeight)
+
+            if window.id == request.handsOffWindowID {
+                // The pointer owns this window right now. Record its observed
+                // geometry for the packed layout but do not write position or
+                // size: a probe that is a frame old would yank it backwards.
+                normalizedSizes[window.id] = frame.size
+                requestedSizes[window.id] = CGSize(width: frame.size.width, height: usableHeight)
+                currentSizes[window.id] = frame.size
+                currentOrigins[window.id] = frame.origin
+                plannedSizes.append(frame.size)
+                frames.append(frame)
+                channels.append(windowChannel)
+                continue
+            }
 
             // Adopt an externally observed size (mouse drag) when it already
             // matches the requested target instead of writing it back.
@@ -563,15 +585,17 @@ public final class WindowDriver {
             )
             let startOrigin = currentOrigins[window.id] ?? frames[index].origin
             let startSize = currentSizes[window.id] ?? size
+            let writes = window.id != request.handsOffWindowID
             plans.append(
                 LayoutPlan(
                     window: window,
                     channel: channels[index],
                     startOrigin: startOrigin,
-                    targetOrigin: target.origin,
+                    targetOrigin: writes ? target.origin : frames[index].origin,
                     startSize: startSize,
-                    targetSize: size,
-                    animatesSize: animatingSizeIndices.contains(index)
+                    targetSize: writes ? size : frames[index].size,
+                    animatesSize: writes && animatingSizeIndices.contains(index),
+                    writes: writes
                 )
             )
         }
@@ -582,15 +606,17 @@ public final class WindowDriver {
             focus.pid == ownPID ? nil : focus
         }
         let isMoving = plans.contains { plan in
-            !pointsApproximatelyEqual(plan.startOrigin, plan.targetOrigin) || plan.animatesSize
+            plan.writes
+                && (!pointsApproximatelyEqual(plan.startOrigin, plan.targetOrigin) || plan.animatesSize)
         }
         var observedSizeArray = plannedSizes
 
         if request.animation.isAnimated && isMoving {
-            // Issue the focus request first so AppKit can activate the target
-            // app during the resize animation; then verify afterwards.
+            // Confirm the target window is focused/raised before moving any
+            // windows so the incoming window cannot pass behind the outgoing
+            // one for a few frames during a swap.
             if let focusWindow {
-                AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
+                _ = AXBridge.prepareFocus(focusWindow.axElement, pid: focusWindow.pid, timeout: 0.12)
             }
 
             let packedContext: PackedAnimationContext? = animatingSizeIndices.isEmpty
@@ -633,10 +659,8 @@ public final class WindowDriver {
             // reaches the center slot first it is completely covered by the
             // outgoing one for a frame. Confirming focus first keeps the
             // incoming window on top throughout the swap.
-            if let focusWindow,
-               !AXBridge.isWindowFocused(focusWindow.axElement, pid: focusWindow.pid) {
-                AXBridge.beginFocus(focusWindow.axElement, pid: focusWindow.pid)
-                _ = AXBridge.waitForFrontmost(pid: focusWindow.pid, timeout: 0.05)
+            if let focusWindow {
+                _ = AXBridge.prepareFocus(focusWindow.axElement, pid: focusWindow.pid, timeout: 0.12)
             }
 
             // A newer request may have arrived during activation; let it take
@@ -648,7 +672,7 @@ public final class WindowDriver {
             // Submit every exact target, then wait for all channels together
             // (each channel runs on its own queue). This also supersedes any
             // queued points from an interrupted animation.
-            for plan in plans {
+            for plan in plans where plan.writes {
                 if hasPendingJob() { break }
                 plan.channel.submit(plan.targetOrigin)
             }
@@ -658,7 +682,7 @@ public final class WindowDriver {
             // selection, and let the next job overwrite the queued positions.
             var superseded = false
             let deadline = ProcessInfo.processInfo.systemUptime + 0.45
-            for plan in plans {
+            for plan in plans where plan.writes {
                 if hasPendingJob() {
                     superseded = true
                     break
@@ -710,8 +734,15 @@ public final class WindowDriver {
             // from its last write; fall back to a fresh AX read. Reconcile
             // currentOrigins/currentSizes to what the app actually accepted so
             // the next transition starts from reality.
-            let channelFrame = plan.channel.actualFrame()
-            let actual = channelFrame ?? AXBridge.frame(window.axElement) ?? requestedFrame
+            let actual: CGRect
+            if plan.writes {
+                let channelFrame = plan.channel.actualFrame()
+                actual = channelFrame ?? AXBridge.frame(window.axElement) ?? requestedFrame
+            } else {
+                // Hands-off window: report the observed frame the layout was
+                // built around without issuing a write or extra AX read.
+                actual = plan.window.knownFrame
+            }
             observedFrames[window.id] = actual
             currentOrigins[window.id] = actual.origin
             currentSizes[window.id] = actual.size
@@ -754,7 +785,8 @@ public final class WindowDriver {
         var channelsToSync: [WindowPositionChannel] = []
         channelsToSync.reserveCapacity(plans.count)
         let movingPlans = plans.filter {
-            !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin) || $0.animatesSize
+            $0.writes
+                && (!pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin) || $0.animatesSize)
         }
         guard !movingPlans.isEmpty else { return true }
         let resizesWindows = plans.contains { $0.animatesSize }
@@ -836,6 +868,7 @@ public final class WindowDriver {
             }
 
             for (index, plan) in plans.enumerated() {
+                guard plan.writes else { continue }
                 let isMoving = plan.animatesSize
                     || resizesWindows
                     || !pointsApproximatelyEqual(plan.startOrigin, plan.targetOrigin)
@@ -887,9 +920,10 @@ public final class WindowDriver {
         // Final exact targets. Waiting here guarantees the windows settle on
         // their layout (no gaps left behind by a coalesced or dropped sample).
         let settlingPlans = plans.filter {
-            $0.animatesSize
-                || resizesWindows
-                || !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin)
+            $0.writes
+                && ($0.animatesSize
+                    || resizesWindows
+                    || !pointsApproximatelyEqual($0.startOrigin, $0.targetOrigin))
         }
         for plan in settlingPlans {
             if plan.animatesSize {
@@ -942,7 +976,7 @@ public final class WindowDriver {
                 gap: context.windowGap
             )
             var correctionPlans: [LayoutPlan] = []
-            for (index, plan) in plans.enumerated() {
+            for (index, plan) in plans.enumerated() where plan.writes {
                 let size = finalSizes[index]
                 let target = StripLayoutEngine.targetFrame(
                     for: layout.placements[index],

@@ -34,10 +34,23 @@ struct HUDLayout: Equatable {
 final class HUDContentModel: ObservableObject {
     @Published var items: [HUDItemViewData] = []
     @Published var layout: HUDLayout
+    @Published var showsGlassRim: Bool = false
     var onSelect: ((WindowID) -> Void)?
 
     init(layout: HUDLayout) {
         self.layout = layout
+    }
+}
+
+/// Native Liquid Glass capsule on macOS 26+, with a material capsule fallback
+/// on older systems.
+private struct HUDGlassBackdrop: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+        }
     }
 }
 
@@ -86,11 +99,37 @@ struct HUDContentView: View {
         }
         .padding(.horizontal, layout.horizontalPadding)
         .frame(height: layout.panelHeight)
-        .background(
-            .regularMaterial,
-            in: RoundedRectangle(cornerRadius: layout.panelCornerRadius, style: .continuous)
-        )
+        .modifier(HUDGlassBackdrop())
+        .overlay {
+            if model.showsGlassRim {
+                glassBorder
+            }
+        }
         .animation(.easeInOut(duration: HUDLayout.animationDuration), value: layout)
+    }
+
+    /// Optional crisp Liquid Glass rim: a hairline outer edge plus a specular
+    /// highlight that catches the top of the capsule.
+    private var glassBorder: some View {
+        ZStack {
+            Capsule()
+                .strokeBorder(Color.black.opacity(0.22), lineWidth: 0.75)
+            Capsule()
+                .inset(by: 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.6),
+                            Color.white.opacity(0.12),
+                            Color.white.opacity(0.28)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        }
+        .allowsHitTesting(false)
     }
 
     private func backgroundFill(for item: HUDItemViewData) -> Color {
@@ -221,7 +260,9 @@ final class HUDController {
         panel.ignoresMouseEvents = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // Liquid Glass draws its own edge/shadow; a transparent window shadow
+        // otherwise renders as a dark outline around the capsule.
+        panel.hasShadow = false
         panel.level = .statusBar
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [
@@ -232,24 +273,35 @@ final class HUDController {
         ]
         panel.isReleasedWhenClosed = false
 
-        hostingView = HUDHostingView(
-            rootView: HUDContentView(model: model)
-        )
-        hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 40)
-        hostingView.autoresizingMask = [.width, .height]
-        hostingView.onHoverChange = { [weak self] hovering in
+        let hosting = HUDHostingView(rootView: HUDContentView(model: model))
+        hostingView = hosting
+        hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 40)
+        hosting.autoresizingMask = [.width, .height]
+        panel.contentView = hosting
+
+        hosting.onHoverChange = { [weak self] hovering in
             self?.hoverChanged(hovering)
         }
-        panel.contentView = hostingView
         model.onSelect = { [weak self] windowID in
             self?.onSelectWindow?(windowID)
         }
     }
 
-    func update(items: [HUDItem], screen: NSScreen?, dockBehavior: HUDDockBehavior = .hide) {
+    func update(
+        items: [HUDItem],
+        screen: NSScreen?,
+        dockBehavior: HUDDockBehavior = .hide,
+        opacity: Double = Preferences.defaultHUDOpacity,
+        showsGlassRim: Bool = false
+    ) {
         guard let screen, !items.isEmpty else {
             hide()
             return
+        }
+
+        panel.alphaValue = CGFloat(min(max(opacity, 0), 1))
+        if contentModel.showsGlassRim != showsGlassRim {
+            contentModel.showsGlassRim = showsGlassRim
         }
 
         let visible = screen.visibleFrame
@@ -293,7 +345,11 @@ final class HUDController {
         guard hovering != isExpanded else { return }
         guard !currentItems.isEmpty, currentScreen != nil else { return }
         isExpanded = hovering
-        applyLayout(animated: true)
+        // Animate the model change explicitly so icon/panel metrics
+        // interpolate gradually instead of snapping to the expanded layout.
+        withAnimation(.easeInOut(duration: HUDLayout.animationDuration)) {
+            applyLayout(animated: true)
+        }
     }
 
     /// Computes bar metrics and frame for the current items and state. Both
