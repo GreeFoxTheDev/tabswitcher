@@ -1027,7 +1027,9 @@ public final class WindowDriver {
 
     private func executeRestore(_ request: RestoreRequest) -> RestoreSummary {
         // A restore cancels any normalization or animation bookkeeping from the old session.
+        lock.lock()
         cancelCurrentAnimation = false
+        lock.unlock()
         shutdownPositionChannels()
         currentSessionID = nil
         normalizedSizes.removeAll()

@@ -28,4 +28,17 @@ public struct DisplayGeometry: Equatable, Sendable {
         self.sliver = max(0, sliver)
         self.backingScale = max(0.5, backingScale)
     }
+
+    /// True when `frame` covers the whole display (a full-screen window),
+    /// within a small tolerance for rounding.
+    public static func coversFullScreen(
+        _ frame: CGRect,
+        fullFrame: CGRect,
+        tolerance: CGFloat = 4
+    ) -> Bool {
+        frame.minX <= fullFrame.minX + tolerance &&
+            frame.minY <= fullFrame.minY + tolerance &&
+            frame.maxX >= fullFrame.maxX - tolerance &&
+            frame.maxY >= fullFrame.maxY - tolerance
+    }
 }

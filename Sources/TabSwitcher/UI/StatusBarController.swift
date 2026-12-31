@@ -30,7 +30,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
 
         statusMenuItem.isEnabled = false
-        shortcutMenuItem.title = "⌥Z Toggle  ·  ⌥H/⌥L Focus  ·  ⌥⇧H/⌥⇧L Move  ·  ⌥⇧=/⌥⇧− Resize  ·  Esc Cancel"
         shortcutMenuItem.isEnabled = false
         shortcutMenuItem.toolTip = "Shortcuts follow the printed letters on the current keyboard layout."
 
@@ -80,17 +79,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         modeActive: Bool,
         showHUD: Bool,
         resizeAnimationsEnabled: Bool,
-        escapeCancelsEnabled: Bool
+        escapeCancelsEnabled: Bool,
+        shortcutSummary: String
     ) {
         statusMenuItem.title = statusText
         hudMenuItem.state = showHUD ? .on : .off
         resizeAnimationsMenuItem.state = resizeAnimationsEnabled ? .on : .off
         escapeMenuItem.state = escapeCancelsEnabled ? .on : .off
-        var shortcutTitle = "⌥Z Toggle  ·  ⌥H/⌥L Focus  ·  ⌥⇧H/⌥⇧L Move  ·  ⌥⇧=/⌥⇧− Resize"
-        if escapeCancelsEnabled {
-            shortcutTitle += "  ·  Esc Cancel"
-        }
-        shortcutMenuItem.title = shortcutTitle
+        shortcutMenuItem.title = shortcutSummary
         shortcutMenuItem.isHidden = !modeActive
         statusItem.button?.toolTip = "TabSwitcher — \(statusText)"
         applyIcon(modeActive: modeActive)

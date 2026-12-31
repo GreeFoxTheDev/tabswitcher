@@ -77,8 +77,23 @@ final class ModeController {
 
     /// Managed windows on the active Space, in carousel order.
     private var visibleWindows: [ManagedWindow] {
-        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
-        return visibleIDsInOrder.compactMap { byID[$0] }
+        Self.visibleWindows(in: windows, orderedBy: visibleIDsInOrder)
+    }
+
+    /// Builds an ID lookup that tolerates duplicate IDs instead of trapping.
+    private static func index(_ windows: [ManagedWindow]) -> [WindowID: ManagedWindow] {
+        Dictionary(windows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Visible windows in carousel order from a prebuilt lookup, so hot paths
+    /// (the per-frame interaction poll) build the dictionary only once.
+    private static func visibleWindows(
+        in windows: [ManagedWindow],
+        orderedBy ids: [WindowID],
+        index byID: [WindowID: ManagedWindow]? = nil
+    ) -> [ManagedWindow] {
+        let lookup = byID ?? index(windows)
+        return ids.compactMap { lookup[$0] }
     }
 
     var statusText: String {
@@ -100,7 +115,7 @@ final class ModeController {
     /// Items in carousel order on the active Space. Empty while not managing.
     var hudItems: [HUDItem] {
         guard isActive else { return [] }
-        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let byID = Self.index(windows)
         let activeID = order.activeID
         return visibleIDsInOrder.compactMap { id in
             guard let window = byID[id] else { return nil }
@@ -152,6 +167,10 @@ final class ModeController {
     private var activeScanToken: UUID?
     private var resizeMonitorTimer: Timer?
     private var resizeCheckInFlight = false
+    /// Timestamp of the last interaction probe while no mouse button is down.
+    /// Idle probes are throttled so a 120 Hz timer does not issue AX calls
+    /// continuously when the user is not dragging or resizing anything.
+    private var lastIdleInteractionPoll: TimeInterval = 0
     /// Ignore observed frame changes (our own animated layouts/normalization)
     /// until this time. Mouse drags and edge resizes are adopted only after
     /// it passes.
@@ -419,7 +438,8 @@ final class ModeController {
         order = StripOrder(ids: ids, activeID: activeID)
         syncCloseMonitor()
         windowWidths = Dictionary(
-            uniqueKeysWithValues: ids.map { ($0, display.geometry.usableFrame.width / 2) }
+            ids.map { ($0, display.geometry.usableFrame.width / 2) },
+            uniquingKeysWith: { first, _ in first }
         )
         geometry = display.geometry
         sessionScreen = display.screen
@@ -475,8 +495,7 @@ final class ModeController {
             frontmostPID: active?.pid,
             frontmostBundleIdentifier: activeApp?.bundleIdentifier
         )
-        revision &+= 1
-        let request = RestoreRequest(revision: revision, savedWindows: saved, focus: focus)
+        let request = makeRestoreRequest(saved: saved, focus: focus)
 
         isActive = false
         snapshot = nil
@@ -500,8 +519,7 @@ final class ModeController {
             frontmostBundleIdentifier: nil
         )
 
-        revision &+= 1
-        let request = RestoreRequest(revision: revision, savedWindows: saved, focus: focus)
+        let request = makeRestoreRequest(saved: saved, focus: focus)
 
         isActive = false
         snapshot = nil
@@ -568,8 +586,7 @@ final class ModeController {
             frontmostPID: nil,
             frontmostBundleIdentifier: nil
         )
-        revision &+= 1
-        let request = RestoreRequest(revision: revision, savedWindows: saved, focus: focus)
+        let request = makeRestoreRequest(saved: saved, focus: focus)
 
         isActive = false
         snapshot = nil
@@ -693,9 +710,23 @@ final class ModeController {
               !resizeCheckInFlight,
               Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
+        // Only probe at the full display rate while a mouse button is down
+        // (the only time a window can be dragged or edge-resized). While idle,
+        // probe at ~12 Hz, which still gives fast focus adoption without
+        // issuing AX IPC 60-120 times a second for the whole session.
+        let now = ProcessInfo.processInfo.systemUptime
+        if NSEvent.pressedMouseButtons == 0, now - lastIdleInteractionPoll < 0.08 {
+            return
+        }
+        lastIdleInteractionPoll = now
+
         let activeID = order.activeID
         let cursor = cursorInAXCoordinates()
         let edgeHotZone: CGFloat = 10
+
+        // Build the model lookup once per tick; this path runs at up to the
+        // display refresh rate.
+        let visible = Self.visibleWindows(in: windows, orderedBy: visibleIDsInOrder)
 
         // The active window is always probed (body drag / edge resize).
         // Non-active windows are probed only when the cursor is on their
@@ -703,7 +734,7 @@ final class ModeController {
         // partially visible/edge windows resizable with the mouse.
         var candidates: [(id: WindowID, element: AXUIElement)] = []
         candidates.reserveCapacity(2)
-        for window in visibleWindows {
+        for window in visible {
             var include = window.id == activeID
             if !include, let cursor, window.frame.width > 0, window.frame.height > 0 {
                 let nearEdge = abs(cursor.x - window.frame.minX) <= edgeHotZone
@@ -722,7 +753,7 @@ final class ModeController {
 
         resizeCheckInFlight = true
         let session = sessionID
-        let focusCandidates = visibleWindows.map { (id: $0.id, element: $0.axElement) }
+        let focusCandidates = visible.map { (id: $0.id, element: $0.axElement) }
         interactionQueue.async { [weak self] in
             let observed = candidates.map { candidate in
                 (candidate.id, WindowGeometryProbe.frame(of: candidate.element))
@@ -760,7 +791,7 @@ final class ModeController {
            order.ids.contains(focusedID),
            !dormantIDs.contains(focusedID),
            order.activeID != focusedID {
-                order.select(focusedID)
+            order.select(focusedID)
             syncWindowsWithOrder()
             submitLayout(focus: false, guardResize: true)
             return
@@ -769,7 +800,7 @@ final class ModeController {
         let full = geometry.fullFrame
         if observed.contains(where: { item in
             guard let frame = item.frame else { return false }
-            return Self.coversFullScreen(frame, fullFrame: full)
+            return DisplayGeometry.coversFullScreen(frame, fullFrame: full)
         }) {
             // A managed window just went full-screen before the next scan saw
             // the new Space. Pause immediately and keep the desktop state.
@@ -909,8 +940,11 @@ final class ModeController {
             return
         }
 
-        let scanByID = Dictionary(uniqueKeysWithValues: result.windows.map { ($0.id, $0) })
-        let currentByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let scanByID = Dictionary(
+            result.windows.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let currentByID = Self.index(windows)
         let visibleManagedCount = order.ids.filter { scanByID[$0] != nil }.count
         let hasDormantManaged = outcome.dormantIDs.contains { order.ids.contains($0) }
 
@@ -1066,7 +1100,7 @@ final class ModeController {
            !dormantIDs.contains(observed),
            order.activeID != observed {
             // Capture the outgoing window right as focus moves away.
-                order.select(observed)
+            order.select(observed)
             structureChanged = true
             // The user already focused this window; do not fight the OS.
         }
@@ -1148,14 +1182,6 @@ final class ModeController {
         onStateChanged?()
     }
 
-    private static func coversFullScreen(_ frame: CGRect, fullFrame: CGRect) -> Bool {
-        let tolerance: CGFloat = 4
-        return frame.minX <= fullFrame.minX + tolerance &&
-            frame.minY <= fullFrame.minY + tolerance &&
-            frame.maxX >= fullFrame.maxX - tolerance &&
-            frame.maxY >= fullFrame.maxY - tolerance
-    }
-
     /// Full-screen windows are left untouched when management exits from a
     /// full-screen Space; desktop windows still get their saved frames back.
     private func restorableSavedWindows(_ saved: [SavedWindowState]) -> [SavedWindowState] {
@@ -1169,8 +1195,19 @@ final class ModeController {
                   let frame = WindowGeometryProbe.frame(of: item.axElement) else {
                 return true
             }
-            return !Self.coversFullScreen(frame, fullFrame: fullFrame)
+            return !DisplayGeometry.coversFullScreen(frame, fullFrame: fullFrame)
         }
+    }
+
+    /// Advances the session revision (making scans/polls in flight stale) and
+    /// builds the restore job. A new session may start while it runs, which is
+    /// why the revision travels with the request.
+    private func makeRestoreRequest(
+        saved: [SavedWindowState],
+        focus: RestoreFocus
+    ) -> RestoreRequest {
+        revision &+= 1
+        return RestoreRequest(revision: revision, savedWindows: saved, focus: focus)
     }
 
     // MARK: Window close handling
@@ -1260,7 +1297,7 @@ final class ModeController {
     // MARK: Layout submission
 
     private func syncWindowsWithOrder() {
-        let byID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
+        let byID = Self.index(windows)
         windows = order.ids.compactMap { byID[$0] }
     }
 

@@ -24,6 +24,14 @@ public enum WindowGeometryProbe {
         }
         return AXBridge.focusedWindowFromSystem()
     }
+
+    public static func role(of element: AXUIElement) -> String? {
+        AXBridge.string(element, kAXRoleAttribute as CFString)
+    }
+
+    public static func children(of element: AXUIElement, attribute: CFString) -> [AXUIElement]? {
+        AXBridge.children(element, attribute)
+    }
 }
 
 /// Thin, typed wrapper around the Accessibility C API.
@@ -154,10 +162,6 @@ enum AXBridge {
         case .positionFirst:
             positionError = setPosition(element, frame.origin)
             sizeError = setSize(element, frame.size)
-            let finalPosition = setPosition(element, frame.origin)
-            if finalPosition != .success && positionError == .success {
-                positionError = finalPosition
-            }
         case .sizeFirst:
             sizeError = setSize(element, frame.size)
             positionError = setPosition(element, frame.origin)
@@ -165,7 +169,8 @@ enum AXBridge {
 
         var actual = self.frame(element)
         // If the app shifted the origin while resizing, re-apply once and
-        // read back again.
+        // read back again. Avoid an unconditional second position write: it
+        // costs an extra AX round-trip on every animation frame.
         if let current = actual,
            abs(current.minX - frame.minX) > 0.5 || abs(current.minY - frame.minY) > 0.5 {
             let retry = setPosition(element, frame.origin)

@@ -125,13 +125,15 @@ public final class WindowScanner {
             return ScanResult(windows: [], focus: .empty)
         }
 
-        let cgByPID = currentCGWindows(on: primaryFullFrame)
+        let (cgByPID, existingWindowIDs) = currentCGWindows(on: primaryFullFrame)
         var nextBindings: [WindowID: AXUIElement] = [:]
         var collected: [(info: WindowInfo, element: AXUIElement)] = []
         // Fallback full-screen detection from CG frames in case an app's
         // full-screen window is not exposed as a standard AX window.
         var foundFullScreenWindow = cgByPID.values.contains { cgWindows in
-            cgWindows.contains { coversFullScreen($0.frame, fullFrame: primaryFullFrame) }
+            cgWindows.contains {
+                DisplayGeometry.coversFullScreen($0.frame, fullFrame: primaryFullFrame)
+            }
         }
 
         for pid in cgByPID.keys.sorted() {
@@ -180,7 +182,7 @@ public final class WindowScanner {
                 // Space they are recognizable by covering the whole display,
                 // including the menu-bar strip. This intentionally avoids the
                 // non-public AXFullScreen attribute.
-                if coversFullScreen(candidate.frame, fullFrame: primaryFullFrame) {
+                if DisplayGeometry.coversFullScreen(candidate.frame, fullFrame: primaryFullFrame) {
                     foundFullScreenWindow = true
                     continue
                 }
@@ -221,43 +223,29 @@ public final class WindowScanner {
             windows: windows,
             focus: focus,
             isFullScreenSpace: foundFullScreenWindow,
-            existingWindowIDs: allLayerZeroWindowIDs()
+            existingWindowIDs: existingWindowIDs
         )
-    }
-
-    private func allLayerZeroWindowIDs() -> Set<WindowID> {
-        guard let rawList = CGWindowListCopyWindowInfo(
-            [.optionAll, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return []
-        }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        var ids = Set<WindowID>()
-        for entry in rawList {
-            guard let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else { continue }
-            let pid = pid_t(pidNumber.int32Value)
-            guard pid != ownPID else { continue }
-            guard let layerNumber = entry[kCGWindowLayer as String] as? NSNumber,
-                  layerNumber.intValue == 0 else { continue }
-            guard let idNumber = entry[kCGWindowNumber as String] as? NSNumber else { continue }
-            ids.insert(WindowID(pid: pid, cgWindowID: CGWindowID(idNumber.uint32Value)))
-        }
-        return ids
     }
 
     // MARK: Core Graphics
 
-    private func currentCGWindows(on primaryFullFrame: CGRect) -> [pid_t: [CGWindow]] {
+    /// Enumerates CG windows once: on-screen movable candidates grouped by
+    /// PID, plus every layer-0 window identity that currently exists (including
+    /// other Spaces and minimized windows). The identities are used to tell a
+    /// Space switch apart from a window actually closing.
+    private func currentCGWindows(
+        on primaryFullFrame: CGRect
+    ) -> (byPID: [pid_t: [CGWindow]], existingIDs: Set<WindowID>) {
         guard let rawList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
+            [.optionAll, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
-            return [:]
+            return ([:], [])
         }
 
         let ownPID = ProcessInfo.processInfo.processIdentifier
         var result: [pid_t: [CGWindow]] = [:]
+        var ids = Set<WindowID>()
 
         for entry in rawList {
             guard let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber else { continue }
@@ -266,7 +254,13 @@ public final class WindowScanner {
 
             guard let layerNumber = entry[kCGWindowLayer as String] as? NSNumber,
                   layerNumber.intValue == 0 else { continue }
+            guard let idNumber = entry[kCGWindowNumber as String] as? NSNumber else { continue }
+            let cgWindowID = CGWindowID(idNumber.uint32Value)
+            ids.insert(WindowID(pid: pid, cgWindowID: cgWindowID))
 
+            // Only on-screen, opaque, reasonably large windows intersecting the
+            // primary display are tiling candidates. `optionAll` lists windows
+            // from every Space; `kCGWindowIsOnscreen` restricts to the active one.
             if let onScreen = entry[kCGWindowIsOnscreen as String] as? NSNumber,
                !onScreen.boolValue {
                 continue
@@ -275,8 +269,7 @@ public final class WindowScanner {
             guard let alphaNumber = entry[kCGWindowAlpha as String] as? NSNumber,
                   alphaNumber.doubleValue > 0.01 else { continue }
 
-            guard let idNumber = entry[kCGWindowNumber as String] as? NSNumber,
-                  let boundsDictionary = entry[kCGWindowBounds as String] as? NSDictionary,
+            guard let boundsDictionary = entry[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsDictionary) else {
                 continue
             }
@@ -286,7 +279,7 @@ public final class WindowScanner {
             }
 
             let window = CGWindow(
-                id: CGWindowID(idNumber.uint32Value),
+                id: cgWindowID,
                 pid: pid,
                 frame: frame,
                 title: entry[kCGWindowName as String] as? String
@@ -295,7 +288,7 @@ public final class WindowScanner {
             result[pid, default: []].append(window)
         }
 
-        return result
+        return (result, ids)
     }
 
     // MARK: Accessibility
@@ -370,11 +363,4 @@ public final class WindowScanner {
         )
     }
 
-    private func coversFullScreen(_ frame: CGRect, fullFrame: CGRect) -> Bool {
-        let tolerance: CGFloat = 4
-        return frame.minX <= fullFrame.minX + tolerance &&
-            frame.minY <= fullFrame.minY + tolerance &&
-            frame.maxX >= fullFrame.maxX - tolerance &&
-            frame.maxY >= fullFrame.maxY - tolerance
-    }
 }

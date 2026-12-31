@@ -352,6 +352,12 @@ public final class CrashRecoveryWatchdog {
 
     public init() {}
 
+    deinit {
+        // If the owner is released without disarming, disarm so releasing the
+        // pipe write end does not look like a parent crash to the watchdog.
+        disarm()
+    }
+
     public func arm(recoveryURL: URL) {
         guard process == nil else { return }
         guard let executable = Bundle.main.executableURL else { return }
@@ -374,6 +380,9 @@ public final class CrashRecoveryWatchdog {
         do {
             try process.run()
         } catch {
+            // Close both ends so no descriptors leak when launching fails.
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
             return
         }
         try? pipe.fileHandleForReading.close()
@@ -384,13 +393,24 @@ public final class CrashRecoveryWatchdog {
     /// Tells the watchdog the parent exited intentionally; it exits without
     /// restoring anything.
     public func disarm() {
-        guard process != nil else { return }
+        guard let process else {
+            writeHandle = nil
+            return
+        }
         if let handle = writeHandle {
             try? handle.write(contentsOf: Data([1]))
             try? handle.close()
         }
         writeHandle = nil
-        process = nil
+        self.process = nil
+        // The watchdog exits promptly after observing the byte or EOF; wait
+        // briefly so it does not linger as a zombie.
+        if process.isRunning {
+            let deadline = Date().addingTimeInterval(0.2)
+            while process.isRunning && Date() < deadline {
+                usleep(2_000)
+            }
+        }
     }
 }
 

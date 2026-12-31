@@ -325,6 +325,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.setLayoutDescription(description)
     }
 
+    /// Menu shortcut summary using the effective bindings (including any user
+    /// overrides), so the menu never advertises stale defaults.
+    private func shortcutSummaryText() -> String {
+        func label(_ action: HotKeyAction) -> String {
+            hotKeys?.displayLabel(for: action) ?? ShortcutBinding.defaultLabel(for: action)
+        }
+        var parts = [
+            "\(label(.toggleMode)) Toggle",
+            "\(label(.focusLeft))/\(label(.focusRight)) Focus",
+            "\(label(.moveLeft))/\(label(.moveRight)) Move",
+            "\(label(.growWindow))/\(label(.shrinkWindow)) Resize"
+        ]
+        if preferences.escapeCancelsEnabled || preferences.customShortcuts[.cancel] != nil {
+            parts.append("\(label(.cancel)) Cancel")
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
     private func refreshUI() {
         guard let statusBar else { return }
 
@@ -333,7 +351,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeActive: modeController.isActive,
             showHUD: preferences.showHUD,
             resizeAnimationsEnabled: preferences.resizeAnimationsEnabled,
-            escapeCancelsEnabled: preferences.escapeCancelsEnabled
+            escapeCancelsEnabled: preferences.escapeCancelsEnabled,
+            shortcutSummary: shortcutSummaryText()
         )
 
         // Management-only hotkeys (H/L, Shift+H/L, Escape) are registered

@@ -176,6 +176,15 @@ final class HUDController {
     private var currentBottomY: CGFloat = 0
     private var lastTargetFrame: NSRect?
     private var lastContentSignature: HUDContentSignature?
+    /// Latest Dock visibility/position, cached so the 300 ms status refresh
+    /// does not run a CG window list query and a cross-process AX query on the
+    /// main thread every time.
+    private var dockCache: (
+        screenFrame: NSRect,
+        time: TimeInterval,
+        visible: Bool,
+        bottomDockedTop: CGFloat?
+    )?
 
     private struct HUDContentSignature: Equatable {
         struct Item: Equatable {
@@ -246,7 +255,7 @@ final class HUDController {
         let visible = screen.visibleFrame
         let dock = dockInfo(for: screen)
         if dock.visible && dockBehavior == .hide {
-            collapseAndHide()
+            hide()
             return
         }
 
@@ -278,10 +287,6 @@ final class HUDController {
         if panel.isVisible {
             panel.orderOut(nil)
         }
-    }
-
-    private func collapseAndHide() {
-        hide()
     }
 
     private func hoverChanged(_ hovering: Bool) {
@@ -329,6 +334,14 @@ final class HUDController {
         )
     }
 
+    private static func panelWidth(layout: HUDLayout, count: Int, available: CGFloat) -> CGFloat {
+        let countF = CGFloat(count)
+        let naturalWidth = layout.horizontalPadding * 2
+            + countF * layout.itemWidth
+            + layout.itemSpacing * (countF - 1)
+        return min(available, max(40, naturalWidth))
+    }
+
     private func applyLayout(animated: Bool) {
         guard let screen = currentScreen, !currentItems.isEmpty else { return }
         let visible = screen.visibleFrame
@@ -340,11 +353,11 @@ final class HUDController {
 
         let horizontalMargin: CGFloat = 16
         let available = max(120, visible.width - horizontalMargin * 2)
-        let countF = CGFloat(currentItems.count)
-        let naturalWidth = layout.horizontalPadding * 2
-            + countF * layout.itemWidth
-            + layout.itemSpacing * (countF - 1)
-        let panelWidth = min(available, max(40, naturalWidth))
+        let panelWidth = Self.panelWidth(
+            layout: layout,
+            count: currentItems.count,
+            available: available
+        )
         let frame = NSRect(
             x: floor(visible.midX - panelWidth / 2),
             y: floor(currentBottomY + layout.bottomOffset),
@@ -400,8 +413,23 @@ final class HUDController {
     // MARK: Dock detection
 
     /// Returns whether the Dock is currently shown on-screen and, when it is
-    /// a bottom Dock, the AppKit y coordinate of its top edge.
+    /// a bottom Dock, the AppKit y coordinate of its top edge. Cached briefly
+    /// per screen: enabling the HUD calls `update` on every scan tick, and the
+    /// uncached query blocks the main thread on the Dock's Accessibility
+    /// interface.
     private func dockInfo(for screen: NSScreen) -> (visible: Bool, bottomDockedTop: CGFloat?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cache = dockCache,
+           cache.screenFrame == screen.frame,
+           now - cache.time < 0.5 {
+            return (cache.visible, cache.bottomDockedTop)
+        }
+        let info = computeDockInfo(for: screen)
+        dockCache = (screen.frame, now, info.visible, info.bottomDockedTop)
+        return info
+    }
+
+    private func computeDockInfo(for screen: NSScreen) -> (visible: Bool, bottomDockedTop: CGFloat?) {
         guard let dockPID = NSRunningApplication
             .runningApplications(withBundleIdentifier: "com.apple.dock")
             .first?.processIdentifier else {
@@ -443,33 +471,16 @@ final class HUDController {
     }
 
     private func dockBarFrame(in app: AXUIElement) -> CGRect? {
-        func value(_ element: AXUIElement, _ attribute: CFString) -> CFTypeRef? {
-            var raw: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, attribute, &raw) == .success else {
-                return nil
-            }
-            return raw
-        }
-        func axFrame(of element: AXUIElement) -> CGRect? {
-            guard let rawPos = value(element, kAXPositionAttribute as CFString),
-                  let rawSize = value(element, kAXSizeAttribute as CFString),
-                  CFGetTypeID(rawPos) == AXValueGetTypeID(),
-                  CFGetTypeID(rawSize) == AXValueGetTypeID() else { return nil }
-            var pos = CGPoint.zero
-            var size = CGSize.zero
-            guard AXValueGetValue(rawPos as! AXValue, .cgPoint, &pos),
-                  AXValueGetValue(rawSize as! AXValue, .cgSize, &size),
-                  size.width > 0, size.height > 0 else { return nil }
-            return CGRect(origin: pos, size: size)
-        }
         func findList(_ element: AXUIElement, depth: Int) -> CGRect? {
-            if let role = value(element, kAXRoleAttribute as CFString) as? String,
-               role == (kAXListRole as String),
-               let listFrame = axFrame(of: element) {
+            if WindowGeometryProbe.role(of: element) == (kAXListRole as String),
+               let listFrame = WindowGeometryProbe.frame(of: element) {
                 return listFrame
             }
             guard depth < 2,
-                  let children = value(element, kAXChildrenAttribute as CFString) as? [AXUIElement] else {
+                  let children = WindowGeometryProbe.children(
+                    of: element,
+                    attribute: kAXChildrenAttribute as CFString
+                  ) else {
                 return nil
             }
             for child in children {
