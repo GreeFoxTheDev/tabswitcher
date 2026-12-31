@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
+        modeController.switchAnimationsEnabled = preferences.switchAnimationsEnabled
         modeController.windowGap = CGFloat(preferences.windowGap)
         preferences.onChange = { [weak self] in
             self?.preferencesChanged()
@@ -70,6 +71,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusBar.onToggleResizeAnimations = { [weak self] in
             self?.preferences.resizeAnimationsEnabled.toggle()
+        }
+        statusBar.onToggleSwitchAnimations = { [weak self] in
+            self?.preferences.switchAnimationsEnabled.toggle()
         }
         statusBar.onToggleEscape = { [weak self] in
             self?.preferences.escapeCancelsEnabled.toggle()
@@ -298,6 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func preferencesChanged() {
         modeController.resizeAnimationsEnabled = preferences.resizeAnimationsEnabled
+        modeController.switchAnimationsEnabled = preferences.switchAnimationsEnabled
         modeController.windowGap = CGFloat(preferences.windowGap)
         hotKeys?.setCustomBindings(preferences.customShortcuts)
         hotKeys?.setEscapeEnabled(preferences.escapeCancelsEnabled)
@@ -351,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeActive: modeController.isActive,
             showHUD: preferences.showHUD,
             resizeAnimationsEnabled: preferences.resizeAnimationsEnabled,
+            switchAnimationsEnabled: preferences.switchAnimationsEnabled,
             escapeCancelsEnabled: preferences.escapeCancelsEnabled,
             shortcutSummary: shortcutSummaryText()
         )

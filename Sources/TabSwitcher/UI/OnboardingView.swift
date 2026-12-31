@@ -61,8 +61,15 @@ struct OnboardingView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
+                    Toggle("Animate window switching", isOn: $preferences.switchAnimationsEnabled)
+                        .toggleStyle(.switch)
+                    Text("Windows slide smoothly when switching or reordering with ⌥H / ⌥L, ⌥⇧H / ⌥⇧L, clicking a HUD tab, or Cmd+Tab.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
                     if reduceMotion {
-                        Label("Reduce Motion is enabled in macOS, so resizing will stay instant until it is turned off.", systemImage: "figure.walk.motion")
+                        Label("Reduce Motion is enabled in macOS, so resizing and switching will stay instant until it is turned off.", systemImage: "figure.walk.motion")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

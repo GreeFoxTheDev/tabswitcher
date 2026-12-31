@@ -49,6 +49,7 @@ final class ModeController {
     /// Set by the app from the "Animate resizing" preference. When false (or
     /// when Reduce Motion is enabled) size changes snap immediately.
     var resizeAnimationsEnabled = true
+    var switchAnimationsEnabled = true
     /// Gap in pixels between neighbouring windows (0...120). Default 12.
     var windowGap: CGFloat = 12 {
         didSet {
@@ -178,7 +179,12 @@ final class ModeController {
     /// until this time. Mouse drags and edge resizes are adopted only after
     /// it passes.
     private var ignoreObservedResizeUntil = Date.distantPast
-    private var ignoreObservedFocusUntil = Date.distantPast
+    /// Windows whose focus may still arrive late from macOS after one of our
+    /// own focus requests (the previous and requested window). Observations
+    /// of these are ignored only until the requested window is seen focused or
+    /// the deadline passes; a click on any other window is adopted immediately.
+    private var programmaticFocusWindowIDs: Set<WindowID> = []
+    private var programmaticFocusUntil = Date.distantPast
     /// Newest submitted layout revision, and the newest one that focuses a
     /// window. Polling and scanning pause while a layout is in flight so our
     /// own intermediate AX frames are never adopted as user input.
@@ -280,9 +286,7 @@ final class ModeController {
         guard let index = visible.firstIndex(of: current) else { return }
         let target = visible[(index + offset + visible.count) % visible.count]
         guard target != order.activeID else { return }
-        order.select(target)
-        syncWindowsWithOrder()
-        submitLayout(focus: true, usesResizeAnimation: true)
+        selectWindow(target, programmatic: true)
     }
 
     func moveLeft() {
@@ -303,7 +307,7 @@ final class ModeController {
         let neighbor = visible[targetIndex]
         guard order.swap(active, neighbor) else { return }
         syncWindowsWithOrder()
-        submitLayout(focus: true, usesResizeAnimation: true)
+        submitLayout(focus: true, usesSwitchAnimation: true)
     }
 
     /// Focuses a specific managed window, used by clicking a HUD tab.
@@ -311,9 +315,53 @@ final class ModeController {
         guard isActive, !isSpacePaused,
               order.ids.contains(id), !dormantIDs.contains(id),
               order.activeID != id else { return }
+        selectWindow(id, programmatic: true)
+    }
+
+    /// Shared focus-switch path for every way of selecting a window (keys,
+    /// HUD clicks, direct window clicks, Cmd+Tab and activation). All of them
+    /// select the window and submit the same animated layout request.
+    /// `programmatic` marks focus we asked macOS to change (so stale focus
+    /// reports from the outgoing window must be ignored briefly); clicks the
+    /// OS already handled pass false.
+    private func selectWindow(_ id: WindowID, programmatic: Bool) {
+        let previous = order.activeID
         order.select(id)
         syncWindowsWithOrder()
-        submitLayout(focus: true, usesResizeAnimation: true)
+        if programmatic {
+            var stale = programmaticFocusWindowIDs
+            stale.insert(id)
+            if let previous { stale.insert(previous) }
+            programmaticFocusWindowIDs = stale
+        } else {
+            clearProgrammaticFocusTracking()
+        }
+        submitLayout(focus: true, usesSwitchAnimation: true)
+    }
+
+    private func clearProgrammaticFocusTracking() {
+        programmaticFocusWindowIDs.removeAll()
+        programmaticFocusUntil = .distantPast
+    }
+
+    /// Returns the focused window if it should be adopted as a user focus
+    /// change. Late focus reports for windows involved in our own focus
+    /// request are ignored; once the requested window is observed focused, the
+    /// stale set is cleared so the next user click is adopted immediately.
+    private func observedFocusChange(_ focusedID: WindowID?) -> WindowID? {
+        guard let focusedID else { return nil }
+        if Date() >= programmaticFocusUntil {
+            clearProgrammaticFocusTracking()
+            return focusedID
+        }
+        if focusedID == order.activeID {
+            clearProgrammaticFocusTracking()
+            return focusedID
+        }
+        if programmaticFocusWindowIDs.contains(focusedID) {
+            return nil
+        }
+        return focusedID
     }
 
     /// Option+Shift+=: widen the active window. Neighbours keep their sizes and
@@ -663,7 +711,7 @@ final class ModeController {
         geometry = nil
         sessionScreen = nil
         isSpacePaused = false
-        ignoreObservedFocusUntil = .distantPast
+        clearProgrammaticFocusTracking()
         missingScanCounts.removeAll()
         pendingDormantCounts.removeAll()
         dormantIDs.removeAll()
@@ -715,9 +763,7 @@ final class ModeController {
 
     private func pollWindowInteraction() {
         guard isActive, !isEntering, !isSpacePaused,
-              pendingFocusLayoutRevision == nil,
               !resizeCheckInFlight,
-              Date() >= ignoreObservedResizeUntil,
               geometry != nil else { return }
         // Only probe at the full display rate while a mouse button is down
         // (the only time a window can be dragged or edge-resized). While idle,
@@ -762,6 +808,7 @@ final class ModeController {
 
         resizeCheckInFlight = true
         let session = sessionID
+        let probeRevision = revision
         let focusCandidates = visible.map { (id: $0.id, element: $0.axElement) }
         interactionQueue.async { [weak self] in
             let observed = candidates.map { candidate in
@@ -775,7 +822,8 @@ final class ModeController {
                 self?.processObservedInteraction(
                     observed,
                     focusedID: focusedID,
-                    session: session
+                    session: session,
+                    revision: probeRevision
                 )
             }
         }
@@ -784,27 +832,27 @@ final class ModeController {
     private func processObservedInteraction(
         _ observed: [(id: WindowID, frame: CGRect?)],
         focusedID: WindowID?,
-        session: UUID
+        session: UUID,
+        revision: UInt64
     ) {
         resizeCheckInFlight = false
         guard isActive, !isSpacePaused,
-              pendingFocusLayoutRevision == nil,
               self.sessionID == session,
-              Date() >= ignoreObservedResizeUntil,
+              self.revision == revision,
               let geometry else { return }
         // Fast same-app/window click detection: switch as soon as the focus
         // poll sees a different managed window, without waiting for the 300 ms
-        // full scan (which caused a visible active-state flash).
-        if Date() >= ignoreObservedFocusUntil,
-           let focusedID,
+        // full scan (which caused a visible active-state flash). This is not
+        // blocked by our own resize-layout grace period, so a click right
+        // after a switch or resize still registers immediately.
+        if let focusedID = observedFocusChange(focusedID),
            order.ids.contains(focusedID),
            !dormantIDs.contains(focusedID),
            order.activeID != focusedID {
-            order.select(focusedID)
-            syncWindowsWithOrder()
-            submitLayout(focus: false, guardResize: true)
+            selectWindow(focusedID, programmatic: false)
             return
         }
+        guard Date() >= ignoreObservedResizeUntil else { return }
         let usable = geometry.usableFrame
         let full = geometry.fullFrame
         if observed.contains(where: { item in
@@ -1147,17 +1195,15 @@ final class ModeController {
             }
         }
 
-        // A user click on another managed window changes focus natively. Adopt
-        // it after a short guard period following our own focus commands.
-        if Date() >= ignoreObservedFocusUntil,
-           let observed = result.focus.focusedWindowID,
+        // A user click on another managed window changes focus natively. Use
+        // the same switch path as keyboard/HUD switching.
+        var pendingFocusSwitchID: WindowID?
+        if let observed = observedFocusChange(result.focus.focusedWindowID),
            order.ids.contains(observed),
            !dormantIDs.contains(observed),
            order.activeID != observed {
-            // Capture the outgoing window right as focus moves away.
-            order.select(observed)
+            pendingFocusSwitchID = observed
             structureChanged = true
-            // The user already focused this window; do not fight the OS.
         }
 
         // Rebuild the model in carousel order with the freshest metadata.
@@ -1202,7 +1248,11 @@ final class ModeController {
             // macOS after leaving full-screen).
             submitLayout(focus: false, guardResize: true)
         } else if structureChanged || resizeAdopted {
-            if structureChanged {
+            if let pendingFocusSwitchID {
+                let count = visibleWindows.count
+                lastStatusMessage = "Managing \(count) window\(count == 1 ? "" : "s")"
+                selectWindow(pendingFocusSwitchID, programmatic: false)
+            } else if structureChanged {
                 let count = visibleWindows.count
                 lastStatusMessage = "Managing \(count) window\(count == 1 ? "" : "s")"
                 submitLayout(
@@ -1362,15 +1412,33 @@ final class ModeController {
     private func submitLayout(
         focus: Bool,
         usesResizeAnimation: Bool = false,
+        usesSwitchAnimation: Bool = false,
         guardResize: Bool = true,
         anchoredActiveX: CGFloat? = nil,
         anchoredWindowIndex: Int? = nil,
         handsOffWindowID: WindowID? = nil,
         notify: Bool = true
     ) {
-        let resolved = usesResizeAnimation
-            ? resolvedResizeAnimation()
-            : .instant
+        let resolved: AnimationCurve
+        if usesResizeAnimation {
+            resolved = resolvedResizeAnimation()
+        } else if usesSwitchAnimation {
+            resolved = resolvedSwitchAnimation()
+        } else {
+            resolved = .instant
+        }
+        if focus {
+            let now = Date()
+            if now >= programmaticFocusUntil {
+                clearProgrammaticFocusTracking()
+            }
+            if let active = order.activeID, usesSwitchAnimation {
+                programmaticFocusWindowIDs.insert(active)
+            }
+            // Fallback deadline in case macOS never reports the requested
+            // window focused (for example a slow app activation).
+            programmaticFocusUntil = now.addingTimeInterval(max(0.45, resolved.duration + 0.3))
+        }
         if guardResize {
             // Ignore our own layout frames while they settle so they are never
             // mistaken for a mouse drag or edge resize.
@@ -1401,25 +1469,26 @@ final class ModeController {
     // MARK: External focus (Cmd+Tab, app/window activation)
 
     private func handleExternalActivation() {
-        guard isActive, !isEntering, !isSpacePaused,
-              pendingFocusLayoutRevision == nil else { return }
-        // Ignore activation notifications caused by our own focus calls. A
-        // late notification for an intermediate target (after another Opt+H/L
-        // press) would otherwise select that old window and bounce the strip.
-        guard Date() >= ignoreObservedFocusUntil else { return }
+        guard isActive, !isEntering, !isSpacePaused else { return }
         let session = sessionID
         let activeID = order.activeID
         let candidates = visibleWindows.map { (id: $0.id, element: $0.axElement) }
         guard !candidates.isEmpty else { return }
-        let focused = WindowGeometryProbe.focusedWindow()
-        let targetID = focused.flatMap { focusedElement in
-            candidates.first { CFEqual($0.element, focusedElement) }?.id
+        // Query the focused window off the main thread so a slow app cannot
+        // block the UI/event handling; route through the same switch path.
+        interactionQueue.async { [weak self] in
+            let focused = WindowGeometryProbe.focusedWindow()
+            let targetID = focused.flatMap { focusedElement in
+                candidates.first { CFEqual($0.element, focusedElement) }?.id
+            }
+            DispatchQueue.main.async {
+                self?.adoptExternalFocus(
+                    targetID,
+                    session: session,
+                    previousActiveID: activeID
+                )
+            }
         }
-        adoptExternalFocus(
-            targetID,
-            session: session,
-            previousActiveID: activeID
-        )
     }
 
     private func adoptExternalFocus(
@@ -1428,24 +1497,32 @@ final class ModeController {
         previousActiveID: WindowID?
     ) {
         guard isActive, !isEntering, !isSpacePaused,
-              Date() >= ignoreObservedFocusUntil,
               sessionID == session,
-              let targetID,
+              let rawTargetID = targetID,
+              let targetID = observedFocusChange(rawTargetID),
               order.ids.contains(targetID),
               !dormantIDs.contains(targetID),
               order.activeID != targetID,
               order.activeID == previousActiveID else { return }
-        order.select(targetID)
-        syncWindowsWithOrder()
-        // The OS already focused this window; layout to center it but do not
-        // steal/refocus at settle (focus: false).
-        submitLayout(focus: false, usesResizeAnimation: true, guardResize: true)
+        // The OS already focused this window; still use the same switch layout
+        // as keyboard/HUD switching, without a stale-focus guard.
+        selectWindow(targetID, programmatic: false)
     }
 
     /// Resize animation requires the "Animate window resizing" preference and
     /// is skipped when macOS Reduce Motion is enabled.
     private func resolvedResizeAnimation() -> AnimationCurve {
         guard resizeAnimationsEnabled,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            return .instant
+        }
+        return .resize
+    }
+
+    /// Switch animation requires the "Animate window switching" preference and
+    /// is skipped when macOS Reduce Motion is enabled.
+    private func resolvedSwitchAnimation() -> AnimationCurve {
+        guard switchAnimationsEnabled,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             return .instant
         }
@@ -1496,15 +1573,6 @@ final class ModeController {
             )
             : nil
 
-        if focus {
-            // Ignore the focus reported by scans/polls that were already in
-            // flight or catch the previous window while macOS is switching
-            // apps.
-            ignoreObservedFocusUntil = Date().addingTimeInterval(
-                max(0.45, animation.duration + 0.3)
-            )
-        }
-
         let refreshRate = Double(sessionScreen?.maximumFramesPerSecond ?? 60)
         return DriverRequest(
             revision: revision,
@@ -1543,6 +1611,9 @@ final class ModeController {
         }
         if pendingFocusLayoutRevision == revision {
             pendingFocusLayoutRevision = nil
+            // The driver confirmed the requested window, so any remaining
+            // entries in the stale-focus set are no longer needed.
+            clearProgrammaticFocusTracking()
         }
         guard isActive, revision == self.revision else { return }
         // Reconcile model frames with the driver's post-write readback.

@@ -24,6 +24,7 @@ enum HUDDockBehavior: String, CaseIterable, Identifiable {
 /// Values are stored in `UserDefaults` and changes are forwarded immediately.
 final class Preferences: ObservableObject {
     static let resizeAnimationsKey = "resizeAnimationsEnabled"
+    static let switchAnimationsKey = "switchAnimationsEnabled"
     static let showHUDKey = "showHUD"
     static let hudOpacityKey = "hudOpacity"
     static let hudGlassRimKey = "hudGlassRimEnabled"
@@ -38,6 +39,16 @@ final class Preferences: ObservableObject {
         didSet {
             guard oldValue != resizeAnimationsEnabled else { return }
             defaults.set(resizeAnimationsEnabled, forKey: Self.resizeAnimationsKey)
+            onChange?()
+        }
+    }
+
+    /// Whether switching/reordering windows animates the strip moving to the
+    /// new selection (⌥H/L, HUD clicks, Cmd+Tab). Default is on.
+    @Published var switchAnimationsEnabled: Bool {
+        didSet {
+            guard oldValue != switchAnimationsEnabled else { return }
+            defaults.set(switchAnimationsEnabled, forKey: Self.switchAnimationsKey)
             onChange?()
         }
     }
@@ -140,6 +151,11 @@ final class Preferences: ObservableObject {
             resizeAnimationsEnabled = defaults.bool(forKey: Self.resizeAnimationsKey)
         } else {
             resizeAnimationsEnabled = true
+        }
+        if defaults.object(forKey: Self.switchAnimationsKey) != nil {
+            switchAnimationsEnabled = defaults.bool(forKey: Self.switchAnimationsKey)
+        } else {
+            switchAnimationsEnabled = true
         }
         showHUD = defaults.bool(forKey: Self.showHUDKey)
         if defaults.object(forKey: Self.hudOpacityKey) != nil {
